@@ -138,7 +138,9 @@ WinForms 壳当作 0.3.3 的归档，不再跟进（共性代码除外）。
    git 在 `D:\dsh projects\.tools\git\cmd\git.exe`（不在 PATH）；push 要带 `-c http.extraheader=AUTHORIZATION: basic <base64(x-access-token:token)>`，
    token 在 `D:\dsh projects\.secrets\github-token.txt`（在仓库目录之外，绝不进仓库）。
 8. 建 Release：`POST /repos/Blank2007/cuktech-ultra-tray/releases`，`tag_name` 用刚推的 tag，
-   `name` 用 release 稿的 H1（去掉 `# `），`body` 用 release 稿但**删掉开头那句「这份是发 GitHub Release 用的正文草稿」引用行**。
+   **`name` 只写「`CuktechTray <版本>`」**（用户 2026-11-29 定：标题只放项目名 + 版本号，不写一句话描述，
+   跟他另一个仓库 DroidExtend 的 `DroidExtend 2.4.5` 一个样式；release 稿的 H1 留给人看，不搬到标题上），
+   `body` 用 release 稿但**删掉开头那句「这份是发 GitHub Release 用的正文草稿」引用行**。
 9. 上传 `CuktechTray-<版本>-win.exe`（`POST https://uploads.github.com/…/releases/<id>/assets?name=…`）。
    macOS 那份 `CuktechTray-<版本>-mac.zip` **由 CI 自己传**：`.github/workflows/macos.yml` 里 tag 以 `v` 开头的 run
    会跑 `release-asset` job（`bash mac/scripts/package.sh dist` → `gh release upload <tag> dist/CuktechTray-*-mac.zip --clobber`），
