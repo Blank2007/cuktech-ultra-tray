@@ -966,6 +966,7 @@ internal sealed class TrayApp : WinBase
         string? blocker = null;
         if (res.AssetUrl.Length == 0) blocker = "这次发布里没找到能直接替换的 exe";
         else if (res.AssetSize <= 0) blocker = "发布里没写文件大小，没法校验";
+        else if (!UpdateCheck.IsSha256(res.AssetSha256)) blocker = "发布里没写 SHA256，没法确认下到的是不是原文件";
         else if (!Updater.CanWriteDir(Installer.SelfDir)) blocker = "程序所在目录不可写（" + Installer.SelfDir + "）";
 
         if (blocker is not null)

@@ -65,6 +65,7 @@ internal static class Program
     private static bool DiagnosticStart(string[] args) => args.Any(a =>
         a.Equals("--selftest", StringComparison.OrdinalIgnoreCase) ||
         a.Equals("--update-selftest", StringComparison.OrdinalIgnoreCase) ||
+        a.Equals("--install-selftest", StringComparison.OrdinalIgnoreCase) ||
         a.StartsWith("--render", StringComparison.OrdinalIgnoreCase) ||
         a.EndsWith("-probe", StringComparison.OrdinalIgnoreCase));
 
@@ -80,9 +81,16 @@ internal static class Program
         {
             var r = UpdateCheck.RunAsync().GetAwaiter().GetResult();
             LogSink.Write("[update] current=" + UpdateCheck.Current
-                + (r.Ok ? " latest=" + r.Latest + " via=" + r.Via : " error=" + r.Error));
+                + (r.Ok ? " latest=" + r.Latest + " via=" + r.Via : " error=" + r.Error)
+                + (r.Ok ? " asset=" + (r.AssetName.Length == 0 ? "(none)" : r.AssetName)
+                        + " size=" + r.AssetSize
+                        + " sha=" + (UpdateCheck.IsSha256(r.AssetSha256) ? r.AssetSha256[..12] + "…" : "(missing)")
+                        : ""));
             return r.Ok ? 0 : 1;
         }
+
+        // 安装/卸载的路径判定自测：默认安装目录必须认得出，LocalAppData 里别的地方仍要拒绝
+        if (Has(args, "--install-selftest")) return Installer.SelfTest();
 
         // 文件名里的版本号跟 exe 里的真实版本对不上（用户把新版直接覆盖到旧文件上，或者更新链路
         // 本身还是旧代码），就地改名。这一步必须放在单实例检查之前：托盘里已经有一份在跑的时候

@@ -156,6 +156,10 @@ internal static class Updater
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
             return new DownloadResult(false, "", "下载地址不是 https：" + url);
 
+        // 没哈希就别下：只比大小的「校验」等于没校验，装上去的是什么都说不准。
+        if (!UpdateCheck.IsSha256(sha256))
+            return new DownloadResult(false, "", "这次发布没给可用的 SHA256，为安全起见不自动替换；请到下载页手动下载");
+
         var proxy = UpdateCheck.Proxy();
         var errors = new List<string>();
 
@@ -214,7 +218,8 @@ internal static class Updater
                 return Fail(part, via + "：大小不符（下到 " + got + " 字节，发布里写的是 " + expectedSize + "）");
 
             string actual = Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
-            if (sha256.Length > 0 && !actual.Equals(sha256, StringComparison.OrdinalIgnoreCase))
+            // DownloadAsync 已经拦掉空值，这里一律强比对：少了这层就等于直接跑一个来路不明的 exe
+            if (!actual.Equals(sha256, StringComparison.OrdinalIgnoreCase))
                 return Fail(part, via + "：SHA256 不符（下到 " + actual[..12] + "…，发布里是 " + sha256[..Math.Min(12, sha256.Length)] + "…）");
 
             if (File.Exists(dest)) File.Delete(dest);

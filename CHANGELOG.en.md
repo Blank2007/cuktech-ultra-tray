@@ -4,6 +4,37 @@ This project first ran on just one of my own machines and was later put on GitHu
 what follows is organized by "what was done" rather than by release; the version numbers just
 kept climbing so they line up with the file versions inside the installers.
 
+## 0.5.10 — 2026-11-29
+
+Three places in the install and update path that looked fine but could go wrong, fixed from a code review.
+
+* **The default install folder refused to uninstall itself** (`Installer.LooksLikeOurs`, new `AllowedLocation`)
+  * The default target is `%LOCALAPPDATA%\Programs\CuktechTray`, but the pre-uninstall safety check treats the whole
+    `LocalAppData` tree as off-limits — so uninstalling a default install was rejected by the app's own guard
+  * The subtler half: `Environment.SpecialFolder.UserProfile` (`C:\Users\xxx`) is on that list too and already covers
+    `%LOCALAPPDATA%`, so dropping LocalAppData from the list is not enough; that branch has to be decided first
+  * `LocalAppData` now goes through `AllowedLocation`: the path must be the default install folder, or the location
+    recorded in the uninstall entry, and at least two levels below LocalAppData
+    (`%LOCALAPPDATA%\Programs\CuktechTray` passes, `%LOCALAPPDATA%\Temp` does not); `ProgramFiles(x86)` was added
+    to the off-limits list
+  * `--install-selftest` runs 11 cases on fake paths — no file system access, so it works under any token level
+* **A failed directory delete no longer reports success** (`Installer.Uninstall`)
+  * In the custom-location branch, a failed `DeleteDirectory` only recorded an error and still `return true`, so the
+    command line exited 0 and the caller believed the folder was gone
+  * It now returns false with the concrete reason; verified end to end by holding an exclusive handle on a file inside
+    the folder — `[uninstall] failed: 目录没删干净：…` and exit code 1
+* **Auto-update requires a real SHA256** (`UpdateCheck.IsSha256` / `Updater.DownloadAsync` / `TryDownloadAsync` /
+  `TrayApp.AfterUpdateCheck`)
+  * Releases without a digest used to yield an empty hash from `PickAsset`, and the downloader skipped the comparison —
+    a size-only "check" is no check at all
+  * Now an asset without a valid SHA256 does not take part in auto-update; `DownloadAsync` refuses before touching the
+    network, and the comparison itself is a strict case-insensitive match
+  * The tray falls back to "open the download page" instead of replacing anything
+  * `--check-update` now logs `asset=… size=… sha=…`, with `(missing)` when there is none
+* All three verified: no hash → instant refusal; wrong hash (64 zeros) → `SHA256 不符`; correct hash (uppercase accepted)
+  → 11,198,464 bytes downloaded
+* Version 0.5.9 → **0.5.10**
+
 ## 0.5.9 — 2026-11-28
 
 After an update the file name kept its old version number, and captured data went to the system Documents

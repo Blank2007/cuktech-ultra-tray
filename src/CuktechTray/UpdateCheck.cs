@@ -98,7 +98,8 @@ internal static class UpdateCheck
     /// <summary>
     /// 从 Release 的 assets 里挑出可以原地替换的主程序：名字形如 CuktechTray-0.4.0.exe。
     /// Setup 那个是老安装包（0.4.0 起不再发布），一定要跳过，否则会下载成 127 MB 的旧壳子。
-    /// SHA256 来自 API 的 digest 字段（形如 "sha256:74fd..."），拿不到就留空、只校验大小。
+    /// SHA256 来自 API 的 digest 字段（形如 "sha256:74fd..."）。没有合法哈希的资产**不参与自动更新**：
+    /// 只比大小的下载等于没校验，宁可不自动替换，让用户去下载页手动拿（用户审查第 3 条）。
     /// </summary>
     private static (string? Name, string? Url, long Size, string? Sha256) PickAsset(JsonElement root)
     {
@@ -130,10 +131,27 @@ internal static class UpdateCheck
                     sha = raw[(colon + 1)..].Trim();
             }
 
+            // 没有可用的 SHA256 就不拿这份做自动更新。这里 continue 而不是直接放弃，
+            // 是为了将来一次发布里既有主程序又有别的资产时，还能找到合格的那一份。
+            if (!IsSha256(sha))
+            {
+                LogSink.Write("[update] 跳过没有 SHA256 的资产：" + name);
+                continue;
+            }
+
             return (name, url, size, sha);
         }
 
         return default;
+    }
+
+    /// <summary>是不是一个能拿来比对的 SHA256：64 位十六进制。</summary>
+    public static bool IsSha256(string s)
+    {
+        if (string.IsNullOrEmpty(s) || s.Length != 64) return false;
+        foreach (char c in s)
+            if (!Uri.IsHexDigit(c)) return false;
+        return true;
     }
 
     /// <summary>

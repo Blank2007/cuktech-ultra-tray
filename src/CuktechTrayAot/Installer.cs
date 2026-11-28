@@ -345,6 +345,59 @@ internal static class Installer
         }
     }
 
+    // ---------------- 自测 ----------------
+
+    /// <summary>
+    /// 开发自测（--install-selftest）：只验路径判定，不碰文件系统 —— 用假路径跑，
+    /// 所以在只读目录、低权限会话里也能验。
+    /// <para>
+    /// 用户审查报过「默认装到 %LOCALAPPDATA%\Programs\CuktechTray 之后自己卸不掉」，
+    /// 所以两头都钉住：默认安装目录、注册表授权的自定义位置必须认得出来；
+    /// LocalAppData 根、Programs 这一层、Temp 以及它下面别的目录仍旧必须拒绝
+    /// —— 别为了修卸载把禁区整片拆了。
+    /// </para>
+    /// </summary>
+    public static int SelfTest()
+    {
+        int bad = 0, total = 0;
+        void Check(string what, bool ok)
+        {
+            total++;
+            if (!ok) bad++;
+            LogSink.Write("[install-selftest] " + (ok ? "ok " : "FAIL ") + what);
+        }
+
+        string lad = @"C:\Users\someone\AppData\Local";
+        string def = Path.Combine(lad, "Programs", "CuktechTray");
+
+        void Case(string what, string path, string? recorded, bool want)
+        {
+            bool got = AllowedLocation(Path.GetFullPath(path), lad, def, recorded is null ? null : Path.GetFullPath(recorded));
+            Check(what + "（" + path + "）→ " + (want ? "应当能删" : "应当拒绝"), got == want);
+        }
+
+        Case("默认安装目录", def, null, true);
+        Case("默认安装目录下的子目录", Path.Combine(def, "captures"), null, true);
+        Case("LocalAppData 根", lad, null, false);
+        Case("LocalAppData 下的 Programs 这一层", Path.Combine(lad, "Programs"), null, false);
+        Case("LocalAppData 里的 Temp", Path.Combine(lad, "Temp", "cuktech"), null, false);
+        Case("LocalAppData 下别的程序目录", Path.Combine(lad, "SomeOtherApp"), null, false);
+        Case("注册表授权的自定义位置", Path.Combine(lad, "MyTools", "CuktechTray"), Path.Combine(lad, "MyTools", "CuktechTray"), true);
+        Case("别处的普通目录", @"C:\Tools\CuktechTray", null, true);
+        string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        if (!string.IsNullOrEmpty(win)) Case("Windows 目录", Path.Combine(win, "CuktechTray"), null, false);
+        string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrEmpty(profile)) Case("用户目录根", Path.Combine(profile, "CuktechTray"), null, false);
+
+        // 再拿这台机器真实的路径跑一遍（纯字符串判定，不碰文件系统）
+        string realLad = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        Check("这台机器上的默认安装目录认得出来（" + DefaultDir + "）",
+            AllowedLocation(Path.GetFullPath(DefaultDir), realLad, DefaultDir, InstalledDir));
+
+        LogSink.Write("[install-selftest] " + (bad == 0 ? "ok " + total + " 条" : "failed " + bad + "/" + total));
+        return bad == 0 ? 0 : 1;
+    }
+
     // ---------------- 卸载 ----------------
 
     public static bool Uninstall(out string error)
@@ -387,9 +440,15 @@ internal static class Installer
             // 自己不在安装目录里：直接删干净收工
             if (!IsSameOrUnder(SelfDir, dir))
             {
-                bool clean = DeleteDirectory(dir);
-                LogSink.Write("[uninstall] 目录" + (clean ? "已删除 " : "没删干净 ") + dir);
-                if (!clean) error = "目录没删干净：" + dir;
+                if (!DeleteDirectory(dir))
+                {
+                    // 目录还在（多半是还有进程占着文件，或者没权限）：得如实报失败，
+                    // 否则命令行返回 0、设置-应用里显示卸载成功，实际文件全留在盘上。
+                    error = "目录没删干净：" + dir + "（可能还有进程占着里面的文件，或者没有权限）";
+                    LogSink.Write("[uninstall] 目录没删干净 " + dir);
+                    return false;
+                }
+                LogSink.Write("[uninstall] 目录已删除 " + dir);
                 return true;
             }
 
@@ -491,7 +550,16 @@ internal static class Installer
         return parent is null || Path.GetFileName(dir).Length <= 1;
     }
 
-    /// <summary>只认「目录里有我们的 exe，而且不在系统目录/用户配置目录里」的地方，防止误删。</summary>
+    /// <summary>
+    /// 只认「目录里有我们的 exe，而且不在系统目录/用户配置目录里」的地方，防止误删。
+    /// <para>
+    /// LocalAppData 是个例外：默认安装位置就是 %LOCALAPPDATA%\Programs\CuktechTray，
+    /// 早先把整个 LocalAppData 划成禁区（而且用户目录禁区本来也覆盖它），
+    /// 等于默认装上去的那份自己卸不掉（用户审查第 1 条）。现在只放行两处明确授权的路径 ——
+    /// 默认安装目录、注册表里记着的安装位置，并且必须比 LocalAppData 深两层以上；
+    /// LocalAppData 根本身、下面的 Programs 这一层、Temp 之类仍旧拒绝。
+    /// </para>
+    /// </summary>
     public static bool LooksLikeOurs(string dir)
     {
         try
@@ -501,25 +569,51 @@ internal static class Installer
             if (IsDriveRoot(full) || full.Length < 8) return false;
             if (!File.Exists(Path.Combine(full, ExeName))) return false;
 
-            foreach (var special in new[]
-                     {
-                         Environment.SpecialFolder.Windows,
-                         Environment.SpecialFolder.System,
-                         Environment.SpecialFolder.SystemX86,
-                         Environment.SpecialFolder.ProgramFiles,
-                         Environment.SpecialFolder.UserProfile,
-                         Environment.SpecialFolder.DesktopDirectory,
-                         Environment.SpecialFolder.Programs,
-                         Environment.SpecialFolder.ApplicationData,
-                         Environment.SpecialFolder.LocalApplicationData,
-                     })
-            {
-                var sp = Environment.GetFolderPath(special);
-                if (!string.IsNullOrEmpty(sp) && IsSameOrUnder(full, sp)) return false;
-            }
-            return true;
+            return AllowedLocation(full,
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                DefaultDir, InstalledDir);
         }
         catch { return false; }
+    }
+
+    /// <summary>
+    /// 纯路径判定，不碰文件系统（自测拿假路径就能验）。「能不能删这个目录」只看这一处。
+    /// </summary>
+    internal static bool AllowedLocation(string full, string lad, string defaultDir, string? recorded)
+    {
+        // LocalAppData 分支必须排在用户目录禁区前面：LocalAppData 本身就落在 C:\Users\&lt;你&gt; 底下
+        if (!string.IsNullOrEmpty(lad) && IsSameOrUnder(full, lad))
+        {
+            bool allowed = IsSameOrUnder(full, defaultDir)
+                           || (recorded is not null && SamePath(full, Path.GetFullPath(recorded)));
+            return allowed && DepthUnder(full, lad) >= 2;
+        }
+
+        foreach (var special in new[]
+                 {
+                     Environment.SpecialFolder.Windows,
+                     Environment.SpecialFolder.System,
+                     Environment.SpecialFolder.SystemX86,
+                     Environment.SpecialFolder.ProgramFiles,
+                     Environment.SpecialFolder.ProgramFilesX86,
+                     Environment.SpecialFolder.UserProfile,
+                     Environment.SpecialFolder.DesktopDirectory,
+                     Environment.SpecialFolder.Programs,
+                     Environment.SpecialFolder.ApplicationData,
+                 })
+        {
+            var sp = Environment.GetFolderPath(special);
+            if (!string.IsNullOrEmpty(sp) && IsSameOrUnder(full, sp)) return false;
+        }
+        return true;
+    }
+
+    /// <summary>path 比 root 深几层；不在 root 底下返回 -1。</summary>
+    private static int DepthUnder(string path, string root)
+    {
+        string rel = Path.GetRelativePath(root, path);
+        if (rel.StartsWith("..", StringComparison.Ordinal) || Path.IsPathRooted(rel)) return -1;
+        return rel.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries).Length;
     }
 
     private static long DirSize(string dir)

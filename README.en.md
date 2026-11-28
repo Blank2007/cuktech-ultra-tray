@@ -107,6 +107,8 @@ Uninstall: Settings → Apps → "CUKTECH Tray Power Gauge" → Uninstall, or tr
 
 Upgrade: tray menu → **Check for updates**. The menu entry reads "Install on this PC…" or "Uninstall from this PC…" depending on whether the running exe is the installed copy.
 
+The release asset must carry a SHA256 for the app to replace itself automatically — without a hash it cannot know that what it downloaded is the file that was published, so it just opens the download page instead (0.5.10 and later).
+
 ---
 
 ## 1. Quick start

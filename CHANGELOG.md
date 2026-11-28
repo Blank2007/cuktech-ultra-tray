@@ -3,6 +3,26 @@
 这个项目最早只在我自己的一台电脑上跑，后来放到了 GitHub 上，所以下面是按「做过什么」整理的，
 版本号一路加到这里，方便对上安装包里的文件版本。
 
+## 0.5.10 — 2026-11-29
+
+三处「看着能用、其实会出事」的安装和更新逻辑，按代码审查意见修掉了。
+
+* **默认安装目录把自己拦住了**（`Installer.LooksLikeOurs`，新增 `Installer.AllowedLocation` / `DepthUnder`）
+  * 默认装在 `%LOCALAPPDATA%\Programs\CuktechTray`，而卸载前的安全检查会把整个 `LocalAppData` 当禁区 → 卸载被自己的判断拒绝，走不下去
+  * 更隐蔽的一层：`Environment.SpecialFolder.UserProfile`（`C:\Users\xxx`）本来就在禁区列表里，它覆盖了 `%LOCALAPPDATA%`，所以只把 LocalAppData 从列表拿掉根本不够，必须让它排在前头直接判
+  * 现在 `LocalAppData` 下单独走 `AllowedLocation`：必须等于默认安装目录，或者等于卸载信息里记录的安装位置；且至少在 LocalAppData 下两层深（`%LOCALAPPDATA%\Programs\CuktechTray` 合格，`%LOCALAPPDATA%\Temp` 不合格）；`ProgramFiles(x86)` 顺带补进禁区
+  * `--install-selftest` 用假路径跑 11 条判定，不碰文件系统，什么权限下都能验
+* **删目录失败不再假装成功**（`Installer.Uninstall`）
+  * 原来自定义安装位置那条分支里，删目录失败只写一句 error，函数照样 `return true` → 命令行退出码 0，调用方以为删干净了
+  * 现在删不掉就 `return false` 并带上具体原因；端到端验过：用独占句柄占住目录里一个文件，日志出现 `[uninstall] failed: 目录没删干净：…`，退出码 1
+* **自动更新必须有 SHA256 才动手**（`UpdateCheck.IsSha256` / `Updater.DownloadAsync` / `TryDownloadAsync` / `TrayApp.AfterUpdateCheck`）
+  * 原来发布页没写 digest 时 `PickAsset` 返回空哈希，下载器就跳过比对 —— 只比大小的「校验」等于没有校验
+  * 现在：资产没写合法 SHA256 就不参与自动更新；`DownloadAsync` 入口直接拒绝（连网都不连）；到比对那一步一律强比对，大小写不敏感
+  * 托盘遇到这种情况只给「打开下载页」，不再走自动替换
+  * `--check-update` 日志会打印 `asset=… size=… sha=…`，缺了写 `(missing)`
+* 实测三条：无哈希 → 秒拒；错哈希（64 个 0）→ `SHA256 不符`；正确哈希（大写也认）→ 11,198,464 字节下载完成
+* 版本 0.5.9 → **0.5.10**
+
 ## 0.5.9 — 2026-11-28
 
 更新完文件名不变、采到的数据落在系统的文档目录 —— 这两件事都改了。
