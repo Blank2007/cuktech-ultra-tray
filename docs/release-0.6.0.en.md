@@ -68,7 +68,7 @@ One line per device with its name and current wattage; picking one brings that p
 | File | Size | Notes |
 | --- | --- | --- |
 | `CuktechTray-0.6.0-win.exe` | **10.8 MB** (11,373,056 bytes) | Windows: portable build + installer in one |
-| `CuktechTray-0.1.9-mac.zip` | **1.7 MB** (1,716,737 bytes) | macOS: same zip as 0.5.9 / 0.5.10 |
+| `CuktechTray-0.1.9-mac.zip` | **1.7 MB** (1,716,742 bytes) | macOS: the 0.1.9 app (CI re-zips on every tag, so the hash differs from 0.5.9 / 0.5.10) |
 
 ## Checksums
 
@@ -79,8 +79,8 @@ ver    0.6.0.0
 SHA256 705C84E41B7E62677DE2AFE2A7C519F71004A2294BFACF326B378AF795848B54
 
 file   CuktechTray-0.1.9-mac.zip    (unzips to CuktechTray.app)
-size   1,716,737 bytes
-SHA256 A09C85EACFA2BE47C3E115911D4947A89B52AC73D266D15366A09DA5D5541CA3
+size   1,716,742 bytes
+SHA256 E74D6B6D9956482B3F11EFC0963BBCD67F9FD90D343C3FE50ADB3AF98AA16D8F
 ```
 
 ## Requirements
