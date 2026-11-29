@@ -50,7 +50,8 @@ internal sealed class PanelWindow : WinBase
 
     private enum StatusKind { None, Busy, Ok, Bad }
 
-    private readonly DeviceClient _client;
+    private readonly IDeviceView _client;
+    private readonly DeviceProfile? _profile;
     private readonly UiDispatcher _ui;
     private readonly Settings _settings;
     private Snapshot _snap = new();
@@ -95,9 +96,10 @@ internal sealed class PanelWindow : WinBase
     public event Action? PinChanged;
     public event Action? CloseRequested;
 
-    public PanelWindow(DeviceClient client, Settings settings, UiDispatcher ui)
+    public PanelWindow(IDeviceView client, Settings settings, UiDispatcher ui, DeviceProfile? profile = null)
     {
         _client = client;
+        _profile = profile;
         _ui = ui;
         _settings = settings;
         LogSink.Write("[panel] 1 CreateWin");
@@ -209,6 +211,31 @@ internal sealed class PanelWindow : WinBase
         finally { g.ReleaseHdc(hdc); }
     }
 
+    /// <summary>这块面板绑的那台设备（占位面板 / 未配置时为 null）。</summary>
+    public DeviceProfile? Profile => _profile;
+
+    /// <summary>当前缩放（外面算默认摆位要估窗口宽度时用得到；WinBase 里是 protected）。</summary>
+    internal float ScaleFactor => Scale;
+
+    /// <summary>外面改了显示内容（比如刚给这台改完名）之后叫它重画一次。</summary>
+    internal void Repaint() => Invalidate();
+
+    /// <summary>曲线数据的桶名：每台一份，单台 / 占位用空串。</summary>
+    private string DeviceKey => _profile?.Id ?? string.Empty;
+
+    /// <summary>
+    /// 顶栏那个名字。只有一台设备时仍是产品名「酷态科 10 号 Ultra」—— 与 0.5.x 逐像素一致，
+    /// 单台用户不该看到面板上冒出一个「10 号 Ultra · 61A0」；两台以上才写各自的名字，
+    /// 否则两块面板长得一模一样，根本分不清哪块是哪台。
+    /// </summary>
+    private string TitleText =>
+        _profile is null || _settings.Devices.Count(d => d.Enabled) <= 1
+            ? "酷态科 10 号 Ultra"
+            : _profile.DisplayName;
+
+    private float TitleWidth =>
+        _profile is null || _settings.Devices.Count(d => d.Enabled) <= 1 ? 150 : 168;
+
     protected override void Paint(Graphics g)
     {
         float s = Scale;
@@ -220,7 +247,7 @@ internal sealed class PanelWindow : WinBase
         StrokeRound(g, new RectangleF(0, 0, Width - 1, Height - 1), RadiusPx, BorderColor, 1f);
 
         float pad = 16 * s;
-        Text(g, "酷态科 10 号 Ultra", _fTitle, Fg, pad, 12 * s, 150 * s, 22 * s);
+        Text(g, TitleText, _fTitle, Fg, pad, 12 * s, TitleWidth * s, 22 * s);
 
         Color dotColor = _snap.Connected
             ? Ok
@@ -318,11 +345,22 @@ internal sealed class PanelWindow : WinBase
     /// <summary>点时长胶囊循环的四档（秒）。</summary>
     internal static readonly int[] SpanChoices = { 60, 300, 900, 1800 };
 
+    /// <summary>这台面板的曲线时长存在自己的 DeviceProfile 里，两台可以各自看不同的窗口。</summary>
+    private int ChartSecondsStored
+    {
+        get => _profile?.ChartSeconds ?? _settings.ChartSeconds;
+        set
+        {
+            if (_profile is not null) _profile.ChartSeconds = value;
+            else _settings.ChartSeconds = value;
+        }
+    }
+
     internal int ChartSpan
     {
         get
         {
-            int v = _settings.ChartSeconds;
+            int v = ChartSecondsStored;
             return v >= 10 && v <= 1800 ? v : 60;
         }
     }
@@ -351,7 +389,7 @@ internal sealed class PanelWindow : WinBase
     internal void SetChartSpan(int sec)
     {
         if (sec < 10 || sec > 1800) return;
-        _settings.ChartSeconds = sec;
+        ChartSecondsStored = sec;
         _settings.Save();
         Invalidate();
     }
@@ -366,7 +404,7 @@ internal sealed class PanelWindow : WinBase
         float pad = 16 * s;
         int span = ChartSpan;
 
-        var pts = PowerHistory.Snapshot(span);
+        var pts = PowerHistory.Snapshot(DeviceKey, span);
         double max = 0;
         // 每一路自己在窗口里的峰值：整条都是 0 的那一路不画线（插着但没输出，画出来就是贴在 0 轴上的一条横线，
         // 看着像坐标轴重了一条，其实一点信息都没有 —— 用户就是这么反馈的第一眼印象）

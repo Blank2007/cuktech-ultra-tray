@@ -72,7 +72,7 @@ internal sealed class DeviceSettingsWindow : WinBase
 
     private static readonly Hot NoHot = new(Kind.None, -1, -1, Rectangle.Empty);
 
-    private readonly DeviceClient _client;
+    private readonly IDeviceView _client;
 
     private DeviceSettingsState _state = new();
     private Task<DeviceSettingsState>? _read;
@@ -91,7 +91,7 @@ internal sealed class DeviceSettingsWindow : WinBase
                     _fVal = null!, _fChip = null!, _fBtn = null!, _fNote = null!;
     private float _fontBase;
 
-    public DeviceSettingsWindow(DeviceClient client)
+    public DeviceSettingsWindow(IDeviceView client)
     {
         _client = client;
         CreateWin(DesignW, DesignH, Native.WS_EX_TOOLWINDOW, Native.WS_POPUP, IntPtr.Zero, "settings");

@@ -39,24 +39,48 @@ internal static class PowerHistory
     public const double MinStepSeconds = 0.4;
 
     private static readonly object Gate = new();
-    private static readonly List<PowerPoint> Pts = new(Capacity + 16);
-    private static double _lastT = double.MinValue;
+
+    /// <summary>一条曲线（一台设备一份）。key 是 DeviceProfile.Id；空串给「只有一台 / 演示」用。</summary>
+    private sealed class Series
+    {
+        public readonly List<PowerPoint> Pts = new(Capacity + 16);
+        public double LastT = double.MinValue;
+    }
+
+    private static readonly Dictionary<string, Series> All = new();
+
+    private static Series Of(string key)
+    {
+        if (!All.TryGetValue(key, out var s))
+        {
+            s = new Series();
+            All[key] = s;
+        }
+        return s;
+    }
 
     /// <summary>当前单调时钟（秒）。</summary>
     public static double Now => Environment.TickCount64 / 1000.0;
 
-    /// <summary>记一拍。四路各自的瓦数按下面的规矩取：</summary>
-    public static void Add(Snapshot snap)
+    /// <summary>记一拍（单台 / 演示用）。四路各自的瓦数按下面的规矩取：</summary>
+    public static void Add(Snapshot snap) => Add(string.Empty, snap);
+
+    /// <summary>
+    /// 记某一台的一拍。多台各自一条曲线 —— 以前只有一份全局的，
+    /// 两台一起连的时候曲线会混成一根鬼画符。
+    /// </summary>
+    public static void Add(string key, Snapshot snap)
     {
         if (snap is null) return;
         double t = Now;
         lock (Gate)
         {
-            if (_lastT > double.MinValue && t - _lastT < MinStepSeconds) return;
-            if (t < _lastT) { Pts.Clear(); _lastT = double.MinValue; }   // 时钟回退（极端情况）就当重来
-            Pts.Add(new PowerPoint(t, Value(snap, 0), Value(snap, 1), Value(snap, 2), Value(snap, 3)));
-            if (Pts.Count > Capacity) Pts.RemoveRange(0, Pts.Count - Capacity);
-            _lastT = t;
+            var s = Of(key);
+            if (s.LastT > double.MinValue && t - s.LastT < MinStepSeconds) return;
+            if (t < s.LastT) { s.Pts.Clear(); s.LastT = double.MinValue; }   // 时钟回退（极端情况）就当重来
+            s.Pts.Add(new PowerPoint(t, Value(snap, 0), Value(snap, 1), Value(snap, 2), Value(snap, 3)));
+            if (s.Pts.Count > Capacity) s.Pts.RemoveRange(0, s.Pts.Count - Capacity);
+            s.LastT = t;
         }
     }
 
@@ -73,27 +97,35 @@ internal static class PowerHistory
         return Math.Max(0, p.Watts);
     }
 
-    public static void Clear()
+    /// <summary>清掉某台（不给 key 就全清）。</summary>
+    public static void Clear(string? key = null)
     {
-        lock (Gate) { Pts.Clear(); _lastT = double.MinValue; }
+        lock (Gate)
+        {
+            if (key is null) All.Clear();
+            else All.Remove(key);
+        }
     }
 
-    /// <summary>取最近 windowSeconds 秒内的点（拷贝一份，调用方随便读）。</summary>
-    public static List<PowerPoint> Snapshot(double windowSeconds)
+    /// <summary>取某台最近 windowSeconds 秒内的点（拷贝一份，调用方随便读）。</summary>
+    public static List<PowerPoint> Snapshot(string key, double windowSeconds)
     {
         if (windowSeconds < 1) windowSeconds = 1;
         double from = Now - windowSeconds;
         var list = new List<PowerPoint>();
         lock (Gate)
         {
+            if (!All.TryGetValue(key, out var s)) return list;
             // 点最多 1800 个，直接扫一遍就够快，不用二分
-            for (int i = 0; i < Pts.Count; i++)
+            for (int i = 0; i < s.Pts.Count; i++)
             {
-                if (Pts[i].T >= from) list.Add(Pts[i]);
+                if (s.Pts[i].T >= from) list.Add(s.Pts[i]);
             }
         }
         return list;
     }
+
+    public static List<PowerPoint> Snapshot(double windowSeconds) => Snapshot(string.Empty, windowSeconds);
 
     /// <summary>
     /// --render-demo 用：造一段固定形状的假数据（同一条曲线每次渲染都一样，基线才能比）。
@@ -103,6 +135,8 @@ internal static class PowerHistory
     {
         lock (Gate)
         {
+            var store = Of(string.Empty);
+            var Pts = store.Pts;
             Pts.Clear();
             double now = Now;
             var rnd = new Random(20261127);
@@ -120,6 +154,6 @@ internal static class PowerHistory
                 double w2 = phase > 0.35 && phase < 0.82 ? Math.Round(16 + 7 * Math.Sin(phase * 11), 1) : 0;
                 Pts.Add(new PowerPoint(now - i, w0, 0, w2, -1));
             }
-            _lastT = now;
+            store.LastT = now;
         }
     }}

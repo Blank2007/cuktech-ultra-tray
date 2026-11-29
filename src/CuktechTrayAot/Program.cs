@@ -309,6 +309,24 @@ internal static class Program
             return 0;
         }
 
+        // 改名窗自查（0.6.0 多设备）：带一个像样的名字画一帧看排版
+        if (Has(args, "--render-rename"))
+        {
+            float rs = 1.25f;
+            foreach (var a in args)
+            {
+                if (!a.StartsWith("--render-scale=", StringComparison.OrdinalIgnoreCase)) continue;
+                if (float.TryParse(a.Substring("--render-scale=".Length), System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out float v)) rs = v;
+            }
+            using var rn = new RenameWindow("书房", "3C:CD:73:27:61:A0");
+            if (!rn.IsValid) return 3;
+            rn.ForceScale(rs);
+            rn.SaveRender(OutFile(args, "tmp-rename.png"));
+            LogSink.Write("[probe] rendered rename");
+            return 0;
+        }
+
         // 数值输入窗自查（0.5.4）：任务栏的「自定义左边距 / 自定义宽度」都弹它
         if (Has(args, "--render-number"))
         {

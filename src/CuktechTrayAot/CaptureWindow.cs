@@ -93,7 +93,7 @@ internal sealed class CaptureWindow : WinBase
 
     private static readonly string[] CellLabels = { "电压", "电流", "功率" };
 
-    private readonly DeviceClient _client;
+    private readonly IDeviceView _client;
 
     private int _selPort;
     private int _hover = HitNone;
@@ -120,7 +120,7 @@ internal sealed class CaptureWindow : WinBase
                     _fLabel = null!, _fValue = null!, _fBtn = null!, _fStatus = null!;
     private float _fontBase;
 
-    public CaptureWindow(DeviceClient client)
+    public CaptureWindow(IDeviceView client)
     {
         _client = client;
         // 万一窗口打开时采集已经在跑（面板那边起的），把选中项对上，否则看着像「没在采集」

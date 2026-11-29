@@ -22,8 +22,15 @@ internal sealed class TrayApp : WinBase
 
     private readonly Settings _settings;
     private readonly UiDispatcher _ui;
-    private readonly DeviceClient _client;
-    private readonly PanelWindow _panel;
+    private readonly DeviceHub _hub;
+
+    /// <summary>
+    /// 每台启用设备一块自己的面板（0.6.0）。没配对时这里只有一块占位面板（Profile 为 null），
+    /// 好让「未配置」那些文案有地方显示。菜单 / 托盘左键 / 快捷键作用在「焦点那块」上。
+    /// </summary>
+    private readonly List<PanelWindow> _panels = new();
+    private PanelWindow? _focus;
+
     private readonly TrayIcon _tray;
 
     private TaskbarWindow? _widget;
@@ -48,8 +55,6 @@ internal sealed class TrayApp : WinBase
     private bool _quitting;
     private bool _updating;
 
-    private Native.RECT _lastPanelRect;
-
     public TrayApp(Settings settings, ShowOnStart showOnStart, UiDispatcher ui, bool openControl = false)
     {
         _settings = settings;
@@ -60,18 +65,19 @@ internal sealed class TrayApp : WinBase
         if (!IsValid) throw new InvalidOperationException("托盘宿主窗口建不起来");
         _ui.Attach(Hwnd, Native.WM_APP_POST);
 
-        // 面板要能直接下发开关命令，所以设备客户端得先建好
-        _client = new DeviceClient(settings, ui);
+        // 车队：每台启用的设备各自一个 DeviceClient，面板各订阅自己那一台
+        _hub = new DeviceHub(settings, ui);
 
-        _panel = new PanelWindow(_client, settings, ui);
-        _panel.RestorePinned(settings.PanelPinned);
-        _panel.SetAlwaysOnTop(settings.PanelAlwaysOnTop);
-        _panel.PinChanged += OnPinChanged;
+        // 每台一块面板；一台都没有（还没配对 / 全停用了）就先建一块占位面板
+        foreach (var view in _hub.Views) AddPanel(view.Profile);
+        if (_panels.Count == 0) AddPanel(null);
+        _focus = _panels[0];
 
         // 任务栏里那一小块实时功率
         if (settings.TaskbarWidget) _widget = new TaskbarWindow(settings, () => ShowPanel(true));
 
-        _client.Updated += OnSnapshot;
+        _hub.Updated += OnSnapshot;
+        _hub.AnyUpdated += OnAnyUpdated;
 
         _tray = new TrayIcon(Hwnd, 1, Native.WM_TRAYICON);
         _icon = WattIcon.Create(ColorOff);
@@ -100,7 +106,7 @@ internal sealed class TrayApp : WinBase
         // 配对完成时 OnWizardCompleted 会把循环起起来（见那边 _clientStarted 的判断）。
         if (settings.IsComplete)
         {
-            _client.Start();
+            _hub.Start();
             _clientStarted = true;
         }
 
@@ -113,8 +119,11 @@ internal sealed class TrayApp : WinBase
         // 默认每次启动查一遍新版。等 8 秒再查：先让蓝牙连上，别跟握手抢网络和 CPU
         if (settings.CheckUpdatesOnStart) _updateAt = Environment.TickCount64 + 8000;
 
-        // 启动后是否主动弹一下面板
-        if (showOnStart != ShowOnStart.None) _showAt = Environment.TickCount64 + 700;
+        // 启动后是否主动弹一下面板。
+        // 固定到桌面的那几块必须无条件恢复 —— 开机自启的命令行是 --tray-only（showOnStart=None），
+        // 要只看这个开关，「固定了面板、重启后又没影了」就成了永远查不出来的一类问题。
+        bool anyPinned = _panels.Any(x => x.Pinned);
+        if (showOnStart != ShowOnStart.None || anyPinned) _showAt = Environment.TickCount64 + 700;
         _showOnStart = showOnStart;
 
         Native.SetTimer(Hwnd, TimerId, 100, IntPtr.Zero);
@@ -122,6 +131,42 @@ internal sealed class TrayApp : WinBase
 
     private ShowOnStart _showOnStart = ShowOnStart.None;
     private long _showAt = -1;
+
+    // ---------------- 面板车队 ----------------
+
+    /// <summary>菜单、托盘左键、快捷键作用的那块面板（最近开过的那块）。</summary>
+    private PanelWindow ActivePanel
+    {
+        get
+        {
+            if (_focus is { } f) return f;
+            _focus = _panels.Count > 0 ? _panels[0] : AddPanel(null);
+            return _focus;
+        }
+    }
+
+    /// <summary>给一台设备建一块面板（profile 为 null = 还没配对时的占位面板）。</summary>
+    private PanelWindow AddPanel(DeviceProfile? profile)
+    {
+        IDeviceView view = profile is null ? _hub : (_hub.ViewOf(profile.Id) ?? _hub);
+        var panel = new PanelWindow(view, _settings, _ui, profile);
+        panel.RestorePinned(PinnedOf(profile));
+        panel.SetAlwaysOnTop(TopMostOf(profile));
+        panel.PinChanged += () => OnPinChanged(panel);
+        _panels.Add(panel);
+        return panel;
+    }
+
+    // 面板的位置 / 固定 / 置顶 / 曲线时长：有设备档案就存档案里（每台各记各的），
+    // 占位面板（还没配对）退回顶层那几个老字段 —— 老配置也是这么存的，迁移时搬进第一台。
+    private bool PinnedOf(DeviceProfile? p) => p?.PanelPinned ?? _settings.PanelPinned;
+    private void SetPinned(DeviceProfile? p, bool v) { if (p is not null) p.PanelPinned = v; else _settings.PanelPinned = v; }
+    private bool TopMostOf(DeviceProfile? p) => p?.PanelAlwaysOnTop ?? _settings.PanelAlwaysOnTop;
+    private void SetTopMost(DeviceProfile? p, bool v) { if (p is not null) p.PanelAlwaysOnTop = v; else _settings.PanelAlwaysOnTop = v; }
+    private int PanelXOf(DeviceProfile? p) => p?.PanelX ?? _settings.PanelX;
+    private void SetPanelX(DeviceProfile? p, int v) { if (p is not null) p.PanelX = v; else _settings.PanelX = v; }
+    private int PanelYOf(DeviceProfile? p) => p?.PanelY ?? _settings.PanelY;
+    private void SetPanelY(DeviceProfile? p, int v) { if (p is not null) p.PanelY = v; else _settings.PanelY = v; }
 
     protected override void Paint(Graphics g) { }
 
@@ -166,7 +211,7 @@ internal sealed class TrayApp : WinBase
     protected override void OnSessionChange(int reason)
     {
         if (reason is Native.WTS_SESSION_LOCK or Native.WTS_CONSOLE_DISCONNECT or Native.WTS_REMOTE_DISCONNECT)
-            _panel.OnSessionLocked();
+            foreach (var panel in _panels) panel.OnSessionLocked();
     }
 
     protected override void OnTimer(int id)
@@ -203,32 +248,35 @@ internal sealed class TrayApp : WinBase
             {
                 _releasePending = false;
                 _releaseAt = -1;
-                _panel.SuppressAutoHide = false;
-                if (_panel.Visible && !_panel.IsForeground && !_panel.ContainsCursor())
-                    _panel.HideNow("startup-timeout");
+                foreach (var panel in _panels)
+                {
+                    panel.SuppressAutoHide = false;
+                    if (panel.Visible && !panel.IsForeground && !panel.ContainsCursor())
+                        panel.HideNow("startup-timeout");
+                }
             }
 
-            // 固定模式下面板可能被拖走：位置变了就延后 1.2 秒存盘，别每像素写一次盘
-            if (_panel.Pinned)
+            // 固定模式下面板可能被拖走：位置变了就延后 1.2 秒存盘，别每像素写一次盘。
+            // 每块面板各记各的坐标（多台时它们是各自独立拖动的）。
+            foreach (var panel in _panels)
             {
-                var r = _panel.ScreenRect();
-                if (r.Left != _lastPanelRect.Left || r.Top != _lastPanelRect.Top)
-                {
-                    _lastPanelRect = r;
-                    _saveAt = now + 1200;
-                }
+                if (!panel.Pinned) continue;
+                // 没显示出来的那块不记（GetWindowRect 这时给的是 0,0 或上次的旧值，
+                // 记下来等于把用户拖好的位置写成屏幕左上角 —— 实测踩过一次）
+                if (!panel.Visible) continue;
+                var r = panel.ScreenRect();
+                if (r.Left == PanelXOf(panel.Profile) && r.Top == PanelYOf(panel.Profile)) continue;
+                LogSink.Write("[panel] drag-save was=" + PanelXOf(panel.Profile) + "," + PanelYOf(panel.Profile) +
+                              " now=" + r.Left + "," + r.Top + " vw=" + panel.ScreenRect().Width);
+                SetPanelX(panel.Profile, r.Left);
+                SetPanelY(panel.Profile, r.Top);
+                _saveAt = now + 1200;
             }
 
             if (_saveAt >= 0 && now >= _saveAt)
             {
                 _saveAt = -1;
-                if (_panel.Pinned)
-                {
-                    var r = _panel.ScreenRect();
-                    _settings.PanelX = r.Left;
-                    _settings.PanelY = r.Top;
-                    _settings.Save();
-                }
+                _settings.Save();
             }
         }
         catch (Exception ex)
@@ -240,7 +288,7 @@ internal sealed class TrayApp : WinBase
     private void StartupShow()
     {
         LogSink.Write("[panel] startup tick mode=" + _showOnStart);
-        if (_panel.Pinned)
+        if (_panels.Any(x => x.Pinned))
         {
             ShowPanel(false);
             return;
@@ -248,17 +296,25 @@ internal sealed class TrayApp : WinBase
 
         if (_showOnStart == ShowOnStart.Center)
         {
-            // 开发用：屏幕中央弹出并且不自动收起，方便截图核对排版
+            // 开发用：屏幕中央弹出一排并且不自动收起，方便截图核对排版。
+            // 多台时横向错开半个面板宽，否则两块完全重叠、看着还是一块。
             var wa = WorkArea();
-            _panel.RestorePinned(true);
-            _panel.SuppressAutoHide = true;
-            _panel.ShowNear(new Native.POINT(wa.Left + wa.Width / 2, wa.Top + wa.Height / 2 + PanelHeight()));
+            int h = PanelHeight();
+            for (int i = 0; i < _panels.Count; i++)
+            {
+                var panel = _panels[i];
+                int w = PanelWidth(panel);
+                int cx = wa.Left + wa.Width / 2 + (i - (_panels.Count - 1) / 2) * (w + 16);
+                panel.RestorePinned(true);
+                panel.SuppressAutoHide = true;
+                panel.ShowNear(new Native.POINT(cx, wa.Top + wa.Height / 2 + h));
+            }
             return;
         }
 
         // 正常启动：锚在工作区右下角。先临时关掉「失焦自动收起」——
         // 启动瞬间窗口没有前台输入权，很容易刚显示就被抢焦点收掉。
-        _panel.SuppressAutoHide = true;
+        foreach (var panel in _panels) panel.SuppressAutoHide = true;
         ShowPanel(false);
         _releasePending = true;
         _releaseAt = Environment.TickCount64 + 12000;
@@ -266,7 +322,7 @@ internal sealed class TrayApp : WinBase
 
     private int PanelHeight()
     {
-        var r = _panel.ScreenRect();
+        var r = ActivePanel.ScreenRect();
         return r.Height;
     }
 
@@ -282,18 +338,86 @@ internal sealed class TrayApp : WinBase
     private void OnSnapshot(Snapshot snap)
     {
         _snap = snap ?? new Snapshot();
-        PowerHistory.Add(_snap);   // 曲线页的数据只活在内存里，每分钟约 1800 点封顶
-        _widget?.Apply(_snap);
-        UpdateTray(_snap);
+        RefreshShell();
+    }
+
+    /// <summary>任意一台更新了（多台时每台都走这里）：记自己那条曲线、刷任务栏与托盘提示。</summary>
+    private void OnAnyUpdated(DeviceProfile profile, Snapshot snap)
+    {
+        // 曲线页的数据只活在内存里，每天 1800 点封顶（30 分钟 @1Hz），所以两台不会互相盖掉
+        PowerHistory.Add(profile.Id, snap);
+        RefreshShell();
+    }
+
+    /// <summary>刷新「跟全部设备有关」的那几处：任务栏那串、托盘图标与悬停提示。</summary>
+    private void RefreshShell()
+    {
+        if (_widget is { } w)
+        {
+            var (text, color) = WidgetLabel();
+            w.Apply(text, color);
+        }
+        UpdateTray();
+    }
+
+    /// <summary>
+    /// 任务栏那串：单台还是「32.2W」；多台按配置顺序用 / 分隔（20.1/32.2W），
+    /// 掉线那台写 --，超过三台只留前三台加一个省略号（再长就顶到 160 dip 装不下了）。
+    /// 「W」只在最后出现一次 —— 每段都带 W 会挤成一片。
+    /// </summary>
+    private (string Text, Color Color) WidgetLabel()
+    {
+        var views = _hub.Views;
+        var list = new List<(bool Connected, double Watts)>(views.Count);
+        double total = 0;
+        foreach (var v in views)
+        {
+            var snap = _hub.SnapshotOf(v.Profile.Id);
+            list.Add((snap.Connected, snap.TotalWatts));
+            if (snap.Connected) total += snap.TotalWatts;
+        }
+
+        string text = ComposeWidgetLabel(list, out bool any);
+        return (text, any ? WattStyle.Total(total) : WattStyle.Dim);
+    }
+
+    /// <summary>
+    /// 任务栏那串的拼法（单独抽出来是为了 --multi-selftest 能在不连设备的情况下断言，
+    /// 任务栏在低权限会话里挂不上、根本看不到画出来的样子）。
+    /// 单台「32.2W」；多台「20.1/32.2W」；掉线的写 --；四台起只留前三台再加一个省略号。
+    /// </summary>
+    internal static string ComposeWidgetLabel(IReadOnlyList<(bool Connected, double Watts)> list, out bool anyConnected)
+    {
+        anyConnected = false;
+        if (list.Count == 0) return "--";
+        if (list.Count == 1)
+        {
+            if (!list[0].Connected) return "--";
+            anyConnected = true;
+            return WattStyle.Format(list[0].Watts) + "W";
+        }
+
+        var parts = new List<string>(list.Count);
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (i == 3) { parts.Add("…"); break; }
+            if (!list[i].Connected) { parts.Add("--"); continue; }
+            anyConnected = true;
+            parts.Add(WattStyle.Format(list[i].Watts));
+        }
+        return string.Join("/", parts) + "W";
     }
 
     private string StatusLine()
     {
         if (_statusOverride.Length > 0 && DateTime.UtcNow < _statusOverrideUntil) return _statusOverride;
         if (!_settings.IsComplete) return "未配置：settings.json 缺少 MAC/token";
-        return _snap.Connected
-            ? "已连接 · 总 " + _snap.TotalWatts.ToString("F1") + " W"
-            : "未连接 · " + (_snap.Error ?? _snap.Status);
+
+        int n = _hub.Views.Count;
+        int on = _hub.ConnectedCount;
+        if (on == 0) return "未连接 · " + (_snap.Error ?? _snap.Status);
+        if (n <= 1) return "已连接 · 总 " + _snap.TotalWatts.ToString("F1") + " W";
+        return "已连接 " + on + "/" + n + " 台 · 合计 " + _hub.TotalWatts.ToString("F1") + " W";
     }
 
     private void SetStatus(string text, double seconds = 8)
@@ -302,13 +426,15 @@ internal sealed class TrayApp : WinBase
         _statusOverrideUntil = DateTime.UtcNow.AddSeconds(seconds);
     }
 
-    private void UpdateTray(Snapshot snap)
+    private void UpdateTray()
     {
-        // 图标只表达「连上了没有」：实时功率看任务栏那块数字，不必再挤进 16px 的图标里
-        Color color = snap.Connected ? ColorOn : ColorOff;
+        // 图标只表达「有没有一台连上」：实时功率看任务栏那块数字，不必再挤进 16px 的图标里
+        int on = _hub.ConnectedCount;
+        bool connected = on > 0;
+        Color color = connected ? ColorOn : ColorOff;
 
         bool badge = _newVersion.Length > 0;
-        string key = (snap.Connected ? "on" : "off") + (badge ? "+new" : "");
+        string key = (connected ? "on" : "off") + (badge ? "+new" : "");
         bool iconChanged = key != _iconKey;
         if (iconChanged)
         {
@@ -321,15 +447,30 @@ internal sealed class TrayApp : WinBase
         }
 
         string tip;
-        if (!snap.Connected)
+        if (!connected)
         {
-            tip = "酷态科 10 号 Ultra\n" + (snap.Error ?? snap.Status);
+            tip = "酷态科 10 号 Ultra\n" + (_snap.Error ?? _snap.Status);
+        }
+        else if (_hub.Views.Count <= 1)
+        {
+            var parts = _snap.Ports.Where(p => p.Working).Select(p => p.Name + " " + p.Watts.ToString("F0") + "W");
+            var detail = string.Join(" · ", parts);
+            tip = "总 " + _snap.TotalWatts.ToString("F1") + " W" + (detail.Length > 0 ? "\n" + detail : "\n四口空闲");
         }
         else
         {
-            var parts = snap.Ports.Where(p => p.Working).Select(p => p.Name + " " + p.Watts.ToString("F0") + "W");
-            var detail = string.Join(" · ", parts);
-            tip = "总 " + snap.TotalWatts.ToString("F1") + " W" + (detail.Length > 0 ? "\n" + detail : "\n四口空闲");
+            // 多台：第一行合计，后面每台一行（托盘提示就这么点地方，每台的明细只写各口瓦数）
+            var lines = new List<string> { "合计 " + _hub.TotalWatts.ToString("F1") + " W" };
+            foreach (var v in _hub.Views)
+            {
+                var snap = _hub.SnapshotOf(v.Profile.Id);
+                string head = v.Profile.DisplayName;
+                if (!snap.Connected) { lines.Add(head + " 没连上"); continue; }
+                var parts = snap.Ports.Where(x => x.Working).Select(x => x.Name + " " + x.Watts.ToString("F0") + "W");
+                string detail = string.Join(" · ", parts);
+                lines.Add(head + " " + snap.TotalWatts.ToString("F1") + " W" + (detail.Length > 0 ? "（" + detail + "）" : "（四口空闲）"));
+            }
+            tip = string.Join("\n", lines);
         }
         if (tip.Length > 120) tip = tip[..120];
 
@@ -342,18 +483,31 @@ internal sealed class TrayApp : WinBase
 
     // ---------------- 面板 ----------------
 
-    private void OnPinChanged()
+    private void OnPinChanged(PanelWindow panel)
     {
-        _settings.PanelPinned = _panel.Pinned;
-        if (_panel.Pinned)
+        var profile = panel.Profile;
+        SetPinned(profile, panel.Pinned);
+        if (panel.Pinned)
         {
-            var r = _panel.ScreenRect();
-            _settings.PanelX = r.Left;
-            _settings.PanelY = r.Top;
-            _lastPanelRect = r;
+            var r = panel.ScreenRect();
+            SetPanelX(profile, r.Left);
+            SetPanelY(profile, r.Top);
         }
         _settings.Save();
-        LogSink.Write("[panel] pinned=" + _panel.Pinned);
+        LogSink.Write("[panel] pinned=" + panel.Pinned + (profile is null ? "" : " dev=" + profile.Mac));
+    }
+
+    /// <summary>面板在车队里的序号（多块时默认位置依次往左错开）。</summary>
+    private int PanelIndexOf(PanelWindow panel)
+    {
+        int i = _panels.IndexOf(panel);
+        return i < 0 ? 0 : i;
+    }
+
+    private int PanelWidth(PanelWindow panel)
+    {
+        var r = panel.ScreenRect();
+        return r.Width > 0 ? r.Width : (int)Math.Round(320 * (panel.ScaleFactor > 0 ? panel.ScaleFactor : 1.0));
     }
 
     /// <summary>
@@ -362,16 +516,24 @@ internal sealed class TrayApp : WinBase
     /// </summary>
     private void ToggleAlwaysOnTop()
     {
-        _panel.ToggleAlwaysOnTop();
-        _settings.PanelAlwaysOnTop = _panel.AlwaysOnTop;
+        var panel = ActivePanel;
+        panel.ToggleAlwaysOnTop();
+        SetTopMost(panel.Profile, panel.AlwaysOnTop);
         _settings.Save();
     }
 
     private void TogglePanel()
     {
-        if (_panel.Visible) { _panel.HideNow("toggle"); return; }
+        // 多台时「一起弹、一起收」：点一下托盘图标应该是全部出来，而不是只出来一块
+        bool anyVisible = _panels.Any(x => x.Visible);
+        if (anyVisible)
+        {
+            foreach (var panel in _panels)
+                if (panel.Visible) panel.HideNow("toggle");
+            return;
+        }
         // 刚因为点到别处而收起（其实就是在点托盘图标）：这次点击不要再弹出来
-        if ((DateTime.UtcNow - _panel.LastAutoHiddenAt).TotalMilliseconds < 300) return;
+        if (_panels.Any(x => (DateTime.UtcNow - x.LastAutoHiddenAt).TotalMilliseconds < 300)) return;
         ShowPanel(true);
     }
 
@@ -379,36 +541,48 @@ internal sealed class TrayApp : WinBase
     /// <param name="tab">指定停在面板的哪一页；null = 保持原样。</param>
     private void ShowPanel(bool anchorToCursor, PanelWindow.Tab? tab = null)
     {
-        if (tab is { } wanted) _panel.SetTab(wanted);
+        for (int i = 0; i < _panels.Count; i++) ShowPanelOne(_panels[i], anchorToCursor, tab, i);
+    }
 
-        if (_panel.Pinned)
+    /// <summary>
+    /// 摆其中一块。多块默认位置依次往左错开（一块宽 + 12px）——
+    /// 否则开机全弹出来只看得见一块，底下其实叠着好几块。
+    /// </summary>
+    private void ShowPanelOne(PanelWindow panel, bool anchorToCursor, PanelWindow.Tab? tab, int index)
+    {
+        if (tab is { } wanted) panel.SetTab(wanted);
+        var profile = panel.Profile;
+
+        if (panel.Pinned)
         {
-            _panel.AutoHideAfterMs = 0;
-            if (_settings.PanelX != int.MinValue)
+            panel.AutoHideAfterMs = 0;
+            int px = PanelXOf(profile), py = PanelYOf(profile);
+            if (px != int.MinValue)
             {
-                _panel.ShowAtClamped(_settings.PanelX, _settings.PanelY);
+                panel.ShowAtClamped(px, py);
                 // 位置要是被挪回来了，就把修好的坐标写回去，别每次启动都再修一遍
-                var fixedRect = _panel.ScreenRect();
-                if (fixedRect.Left != _settings.PanelX || fixedRect.Top != _settings.PanelY)
+                var fixedRect = panel.ScreenRect();
+                LogSink.Write("[panel] restore want=" + px + "," + py + " got=" + fixedRect.Left + "," + fixedRect.Top +
+                              " visible=" + panel.Visible + (profile is null ? "" : " dev=" + profile.Mac));
+                if (fixedRect.Left != px || fixedRect.Top != py)
                 {
-                    _settings.PanelX = fixedRect.Left;
-                    _settings.PanelY = fixedRect.Top;
-                    _settings.Save();
+                    SetPanelX(profile, fixedRect.Left);
+                    SetPanelY(profile, fixedRect.Top);
+                    _saveAt = Environment.TickCount64 + 1200;
                 }
             }
             else
             {
                 var wa = WorkArea();
-                _panel.ShowNear(new Native.POINT(wa.Right, wa.Bottom));
-                var r = _panel.ScreenRect();
-                _settings.PanelX = r.Left;
-                _settings.PanelY = r.Top;
+                panel.ShowNear(new Native.POINT(wa.Right - index * (PanelWidth(panel) + 12), wa.Bottom));
+                var r = panel.ScreenRect();
+                SetPanelX(profile, r.Left);
+                SetPanelY(profile, r.Top);
             }
-            _lastPanelRect = _panel.ScreenRect();
             return;
         }
 
-        _panel.AutoHideAfterMs = 0;   // 主动点开的浮层不自己消失，失焦才收
+        panel.AutoHideAfterMs = 0;   // 主动点开的浮层不自己消失，失焦才收
         Native.POINT anchor;
         if (anchorToCursor)
         {
@@ -417,10 +591,11 @@ internal sealed class TrayApp : WinBase
         else
         {
             var wa = WorkArea();
-            anchor = new Native.POINT(wa.Right, wa.Bottom);
+            anchor = new Native.POINT(wa.Right - index * (PanelWidth(panel) + 12), wa.Bottom);
         }
-        _panel.ShowNear(anchor);
-        LogSink.Write("[panel] show anchor=" + anchor.X + "," + anchor.Y + " visible=" + _panel.Visible);
+        panel.ShowNear(anchor);
+        LogSink.Write("[panel] show anchor=" + anchor.X + "," + anchor.Y + " visible=" + panel.Visible +
+                      (profile is null ? "" : " dev=" + profile.Mac));
     }
 
     // ---------------- 菜单 ----------------
@@ -466,7 +641,7 @@ internal sealed class TrayApp : WinBase
     private MenuEntry[] BuildMenu()
     {
         var modeItems = new List<MenuEntry>();
-        bool modeUsable = _snap.SceneMode > 0 && _client.IsReady;
+        bool modeUsable = _snap.SceneMode > 0 && _hub.IsReady;
         foreach (var m in DeviceClient.SceneModes)
         {
             int value = m.Value;
@@ -479,21 +654,30 @@ internal sealed class TrayApp : WinBase
             });
         }
 
-        return new[]
+        // 面板那三项（固定 / 置顶 / 重置）作用在焦点那块上；单台时 ActivePanel 就是唯一那块，跟以前一样
+        var panel = ActivePanel;
+        bool many = _panels.Count > 1;
+
+        var items = new List<MenuEntry>
         {
             MenuEntry.BoldItem("显示功率面板", () => ShowPanel(true)),
             MenuEntry.Item("显示控制页（四路开关）", () => ShowPanel(true, PanelWindow.Tab.Control)),
+        };
+        if (many) items.Add(MenuEntry.WithSub("设备（" + _panels.Count + " 台）", DeviceItems()));
+        items.AddRange(new[]
+        {
             MenuEntry.Item("设备设置（息屏 / 定时断电 / 协议）…", OpenDeviceSettings),
             MenuEntry.Item("单口采集（按秒算电量）…", OpenCapture),
             MenuEntry.WithSub("充电模式", modeItems.ToArray()),
-            MenuEntry.CheckItem("固定面板到桌面", _panel.Pinned, () => _panel.TogglePin()),
-            MenuEntry.CheckItem("面板始终在最前", _panel.AlwaysOnTop, ToggleAlwaysOnTop),
+            MenuEntry.CheckItem("固定面板到桌面", panel.Pinned, () => panel.TogglePin()),
+            MenuEntry.CheckItem("面板始终在最前", panel.AlwaysOnTop, ToggleAlwaysOnTop),
             MenuEntry.WithSub("任务栏数字", TaskbarItems()),
             MenuEntry.WithSub("功率曲线时长", ChartItems()),
-            MenuEntry.Item("重置面板位置（收回右下角）", ResetPanelPosition),
+            MenuEntry.Item(many ? "重置这块面板的位置（收回右下角）" : "重置面板位置（收回右下角）", ResetPanelPosition),
+            many ? MenuEntry.Item("全部面板位置一起重置", ResetAllPanelPositions) : MenuEntry.Sep(),
             MenuEntry.Dim(StatusLine()),
             MenuEntry.Sep(),
-            MenuEntry.Item("重新连接", () => _client.Restart()),
+            MenuEntry.Item("重新连接", () => _hub.Restart()),
             MenuEntry.CheckItem("随 Windows 启动", IsAutoStartEnabled(), ToggleAutoStart),
             Installer.IsInstalledHere
                 ? MenuEntry.Item("从这台电脑卸载…", UninstallFromMachine)
@@ -507,7 +691,133 @@ internal sealed class TrayApp : WinBase
             MenuEntry.Item("设置文件", OpenSettings),
             MenuEntry.Sep(),
             MenuEntry.Item("退出", ExitApp),
-        };
+        });
+        return items.ToArray();
+    }
+
+    /// <summary>
+    /// 「设备」子菜单：每台一行，勾在焦点那块面板对应的那台上，行尾写它自己的状态。
+    /// 点一行 = 把焦点切过去，并把那块面板弹到最前（没显示的就显出来）。
+    /// </summary>
+    private MenuEntry[] DeviceItems()
+    {
+        // 每台一行，行尾写它自己的状态；点开这一行是这台自己的几件事（弹面板 / 改名 / 启停 / 忘记）。
+        // 焦点那台用粗体标出来 —— 自绘菜单里勾选只对叶子项有意义，父项带子菜单就没地方放勾了。
+        var items = new List<MenuEntry>();
+        foreach (var panel in _panels)
+        {
+            if (panel.Profile is not { } profile) continue;
+            var self = panel;
+            var snap = _hub.SnapshotOf(profile.Id);
+            string state = !snap.Connected ? "没连上" : snap.TotalWatts.ToString("F1") + " W";
+
+            var sub = new List<MenuEntry>
+            {
+                MenuEntry.Item("把这台面板弹出来", () => FocusPanel(self)),
+                MenuEntry.Item("改名为…", () => RenameDevice(self)),
+            };
+            if (profile.Enabled)
+            {
+                sub.Add(MenuEntry.Item("停用（不再连它，面板也收起来）", () => SetDeviceEnabled(self, false)));
+            }
+            else
+            {
+                sub.Add(MenuEntry.Item("启用（开始连它）", () => SetDeviceEnabled(self, true)));
+            }
+            sub.Add(MenuEntry.Sep());
+            sub.Add(MenuEntry.Item("忘记这台…", () => ForgetDevice(self)));
+
+            items.Add(new MenuEntry
+            {
+                Text = profile.DisplayName + "  " + state,
+                Bold = ReferenceEquals(ActivePanel, panel),
+                Sub = sub.ToArray(),
+            });
+        }
+        if (items.Count == 0) items.Add(MenuEntry.Dim("还没有配对任何设备"));
+        return items.ToArray();
+    }
+
+    /// <summary>给一台起名字（空名字 = 回到自动名「10 号 Ultra · 61A0」）。</summary>
+    private void RenameDevice(PanelWindow panel)
+    {
+        if (panel.Profile is not { } profile || _modalOpen) return;
+        _modalOpen = true;
+        try
+        {
+            using var w = new RenameWindow(profile.Name, profile.Mac);
+            if (!w.IsValid) return;
+            string? name = w.Ask();
+            if (name is null) return;                     // 取消：什么都不动
+            profile.Name = name;
+            _settings.Save();
+            LogSink.Write("[device] 改名 -> 「" + profile.DisplayName + "」");
+            foreach (var p in _panels)
+                if (ReferenceEquals(p.Profile, profile)) p.Repaint();
+            SetStatus("名字改成「" + profile.DisplayName + "」");
+        }
+        finally { _modalOpen = false; }
+    }
+
+    /// <summary>启用 / 停用一台：停用等于从「车队」里摘出去，面板收掉，设置留着随时能再开。</summary>
+    private void SetDeviceEnabled(PanelWindow panel, bool enabled)
+    {
+        if (panel.Profile is not { } profile) return;
+        profile.Enabled = enabled;
+        _settings.Save();
+        LogSink.Write("[device] " + profile.DisplayName + " enabled=" + enabled);
+
+        RebuildPanels();
+        if (_settings.Devices.Any(d => d.Enabled && d.IsComplete)) _hub.Start();
+        SetStatus((enabled ? "已启用 " : "已停用 ") + profile.DisplayName);
+    }
+
+    /// <summary>彻底忘掉一台：只删本机的配对信息，充电器那边什么都不变。</summary>
+    private void ForgetDevice(PanelWindow panel)
+    {
+        if (panel.Profile is not { } profile) return;
+        string msg = "要忘记「" + profile.DisplayName + "」吗？\n\n" +
+                     "配对信息（MAC 和 token）会从本机设置里删掉，充电器那边什么都不变。\n" +
+                     "想再连得重新扫码。";
+        int ans = Native.MessageBoxW(Hwnd, msg, "酷态科托盘", Native.MB_YESNO | Native.MB_ICONWARNING);
+        if (ans != Native.IDYES) return;
+
+        _settings.Devices.RemoveAll(d => d.Id == profile.Id);
+        _settings.SyncPrimary();
+        _settings.Save();
+        LogSink.Write("[device] 已忘记 " + profile.DisplayName + "（剩 " + _settings.Devices.Count + " 台）");
+
+        RebuildPanels();
+        if (_settings.Devices.Any(d => d.Enabled && d.IsComplete)) _hub.Start();
+        SetStatus("已忘记 " + profile.DisplayName);
+    }
+
+    /// <summary>
+    /// 设备表变了（向导刚配对完）：旧面板一块块 Dispose 掉，按新的设备表重建 ——
+    /// 新配的那台从这一刻起就有自己的一块面板。
+    /// </summary>
+    private void RebuildPanels()
+    {
+        foreach (var panel in _panels) { try { panel.Dispose(); } catch { } }
+        _panels.Clear();
+        _focus = null;
+
+        _hub.Rebuild();
+        foreach (var view in _hub.Views) AddPanel(view.Profile);
+        if (_panels.Count == 0) AddPanel(null);
+        _focus = _panels[0];
+
+        if (_panels.Any(x => x.Pinned)) ShowPanel(false);
+        RefreshShell();
+        LogSink.Write("[panel] 重建 n=" + _panels.Count);
+    }
+
+    /// <summary>把某块面板设为焦点并弹到最前。</summary>
+    private void FocusPanel(PanelWindow panel)
+    {
+        _focus = panel;
+        panel.ShowAtCurrent();
+        LogSink.Write("[panel] focus -> " + (panel.Profile?.DisplayName ?? "占位"));
     }
 
     private void SetSceneModeFromMenu(int mode)
@@ -518,12 +828,12 @@ internal sealed class TrayApp : WinBase
 
         _ = Task.Run(async () =>
         {
-            var res = await _client.SetSceneModeAsync(mode);
+            var res = await _hub.SetSceneModeAsync(mode);
             _ui.Post(_ =>
             {
                 if (res.Ok)
                 {
-                    SetStatus("充电模式已切到「" + name + "」（设备回读 " + _client.SceneMode + "）");
+                    SetStatus("充电模式已切到「" + name + "」（设备回读 " + _hub.SceneMode + "）");
                 }
                 else
                 {
@@ -539,7 +849,7 @@ internal sealed class TrayApp : WinBase
         if (_widget is null)
         {
             _widget = new TaskbarWindow(_settings, () => ShowPanel(true));
-            _widget.Apply(_snap);
+            RefreshShell();
         }
         else
         {
@@ -595,7 +905,7 @@ internal sealed class TrayApp : WinBase
     /// </summary>
     private MenuEntry[] ChartItems()
     {
-        int cur = _panel.ChartSpan;
+        int cur = ActivePanel.ChartSpan;
         var items = new List<MenuEntry>();
         foreach (int sec in PanelWindow.SpanChoices)
         {
@@ -607,7 +917,7 @@ internal sealed class TrayApp : WinBase
 
     private void SetChartSpan(int sec)
     {
-        _panel.SetChartSpan(sec);
+        ActivePanel.SetChartSpan(sec);
         SetStatus("曲线改成" + PanelWindow.SpanLabel(sec));
     }
 
@@ -722,18 +1032,18 @@ internal sealed class TrayApp : WinBase
     /// </summary>
     private void ResetPanelPosition()
     {
-        _settings.PanelX = int.MinValue;
-        _settings.PanelY = int.MinValue;
+        var panel = ActivePanel;
+        SetPanelX(panel.Profile, int.MinValue);
+        SetPanelY(panel.Profile, int.MinValue);
         _settings.Save();
-        _lastPanelRect = default;
-        LogSink.Write("[panel] 位置已重置");
+        LogSink.Write("[panel] 位置已重置 dev=" + (panel.Profile?.DisplayName ?? "占位"));
 
-        if (_panel.Pinned)
+        if (panel.Pinned)
         {
-            ShowPanel(false);
-            var r = _panel.ScreenRect();
-            _settings.PanelX = r.Left;
-            _settings.PanelY = r.Top;
+            ShowPanelOne(panel, false, null, PanelIndexOf(panel));
+            var r = panel.ScreenRect();
+            SetPanelX(panel.Profile, r.Left);
+            SetPanelY(panel.Profile, r.Top);
             _settings.Save();
             SetStatus("面板已回到右下角");
         }
@@ -741,6 +1051,32 @@ internal sealed class TrayApp : WinBase
         {
             SetStatus("面板位置已清空，下次打开在右下角");
         }
+    }
+
+    /// <summary>
+    /// 多台时菜单里多一项「全部面板位置一起重置」：每块的位置记忆都清掉，
+    /// 固定在桌面上的那几块立刻按默认位（右下角依次往左排）摆好并存回去。
+    /// </summary>
+    private void ResetAllPanelPositions()
+    {
+        foreach (var panel in _panels)
+        {
+            SetPanelX(panel.Profile, int.MinValue);
+            SetPanelY(panel.Profile, int.MinValue);
+        }
+        _settings.Save();
+
+        for (int i = 0; i < _panels.Count; i++)
+        {
+            if (!_panels[i].Pinned) continue;
+            ShowPanelOne(_panels[i], false, null, i);
+            var r = _panels[i].ScreenRect();
+            SetPanelX(_panels[i].Profile, r.Left);
+            SetPanelY(_panels[i].Profile, r.Top);
+        }
+        _settings.Save();
+        LogSink.Write("[panel] 全部面板位置已重置 n=" + _panels.Count);
+        SetStatus("全部面板都回到右下角");
     }
 
     // ---------------- 杂项 ----------------
@@ -785,7 +1121,7 @@ internal sealed class TrayApp : WinBase
         _modalOpen = true;
         try
         {
-            using var w = new DeviceSettingsWindow(_client);
+            using var w = new DeviceSettingsWindow(_hub);
             if (w.IsValid) w.ShowModal();
         }
         finally { _modalOpen = false; }
@@ -797,7 +1133,7 @@ internal sealed class TrayApp : WinBase
         _modalOpen = true;
         try
         {
-            using var w = new CaptureWindow(_client);
+            using var w = new CaptureWindow(_hub);
             if (w.IsValid) w.ShowModal();
         }
         finally { _modalOpen = false; }
@@ -862,8 +1198,9 @@ internal sealed class TrayApp : WinBase
         _statusOverride = string.Empty;
         _statusOverrideUntil = DateTime.MinValue;
         SetStatus("配对好了，正在连…", 20);
-        if (_clientStarted) _client.Restart();
-        else { _client.Start(); _clientStarted = true; }   // 首次配对：循环这时候才第一次起来
+        RebuildPanels();                                    // 配对完设备表可能变了：按新表重建面板
+        if (_clientStarted) _hub.Restart();
+        else { _hub.Start(); _clientStarted = true; }        // 首次配对：循环这时候才第一次起来
         _tray.ShowBalloon("配对好了", "正在连这台充电器，连上就能看功率了。");
         ShowPanel(true);
     }
@@ -935,7 +1272,7 @@ internal sealed class TrayApp : WinBase
             if (_newVersion.Length > 0)
             {
                 _newVersion = string.Empty;
-                UpdateTray(_snap);
+                UpdateTray();
             }
             if (manual)
                 MessageBox("已经是最新版（" + cur + "）。", Native.MB_OK | Native.MB_ICONINFORMATION);
@@ -949,7 +1286,7 @@ internal sealed class TrayApp : WinBase
         string latest = res.Latest.ToString();
         bool first = _newVersion != latest;
         _newVersion = latest;
-        UpdateTray(_snap);   // 托盘图标右上角点亮红点，菜单里「检查更新…」也会带上版本号
+        UpdateTray();   // 托盘图标右上角点亮红点，菜单里「检查更新…」也会带上版本号
 
         if (!manual)
         {
@@ -1183,13 +1520,14 @@ internal sealed class TrayApp : WinBase
         try
         {
             // 别让蓝牙断开卡住退出：最多等 1.5 秒
-            var stop = Task.Run(() => _client.StopAsync());
+            var stop = Task.Run(() => _hub.StopAsync());
             stop.Wait(1500);
         }
         catch { }
         _icon?.Dispose();
         _icon = null;
-        try { _panel.Dispose(); } catch { }
+        foreach (var panel in _panels) { try { panel.Dispose(); } catch { } }
+        _panels.Clear();
         Native.PostQuitMessage(0);
     }
 

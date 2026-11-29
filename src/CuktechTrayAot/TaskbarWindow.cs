@@ -36,7 +36,9 @@ internal sealed class TaskbarWindow : WinBase
     private readonly Settings _settings;
     private readonly Action _onOpen;
 
-    private Snapshot _snap = new();
+    /// <summary>当前显示的那串字（单台是「32.2W」，多台是「20.1/32.2W」）。</summary>
+    private string _text = "--";
+    private Color _color = WattStyle.Dim;
     private IntPtr _parent = IntPtr.Zero;
     private int _lastDockError;
     private int _failStreak;
@@ -75,8 +77,15 @@ internal sealed class TaskbarWindow : WinBase
 
     internal TaskbarPlace Place => ParsePlace(_settings.TaskbarPlace);
 
-    /// <summary>当前宽度（dip），始终落在 56..160 之间。</summary>
-    internal int WidthDip => ClampWidth(_settings.TaskbarWidthDip);
+    /// <summary>当前宽度（dip），始终落在 56..160 之间。多台那串更长，宽度跟着字撑开。</summary>
+    internal int WidthDip => ClampWidth(Math.Max(_settings.TaskbarWidthDip, AutoWidthDip(_text)));
+
+    /// <summary>
+    /// 按字数估个够用的宽度：单台「32.2W」6 个字正好是 84，跟 BaseWidthDip 对齐；
+    /// 多台「20.1/32.2W」10 个字 → 140，三台顶到上限 160。
+    /// </summary>
+    private static int AutoWidthDip(string text)
+        => text.Length <= 6 ? 0 : (int)Math.Ceiling(text.Length * (double)BaseWidthDip / 6.0);
 
     /// <summary>字号跟着宽度走：宽 84 时 11 号，宽 160 时约 21 号。</summary>
     internal double FontPt => BaseFontPt * WidthDip / BaseWidthDip;
@@ -221,12 +230,17 @@ internal sealed class TaskbarWindow : WinBase
         LogSink.Write("[taskbar] 位置与大小都已重置（自动 + 宽 84）");
     }
 
-    /// <summary>喂一帧数据过来。只在显示内容真的变了才重画，省点 CPU。</summary>
-    internal void Apply(Snapshot snap)
+    /// <summary>
+    /// 喂一帧数据过来。只在显示内容真的变了才重画，省点 CPU。
+    /// 0.6.0 起多台一起显示，所以这里收的是「算好的那串字 + 颜色」，
+    /// 由 TrayApp 决定怎么拼（单台 / 用 / 分隔），任务栏这块只管画。
+    /// </summary>
+    internal void Apply(string text, Color color)
     {
-        string before = Label(_snap);
-        _snap = snap;
-        if (Label(_snap) != before) Redraw();
+        if (text == _text && color == _color) return;
+        _text = text;
+        _color = color;
+        Redraw();
     }
 
     /// <summary>拆掉：先解除父子关系并恢复成普通窗口，再释放。</summary>
@@ -336,9 +350,6 @@ internal sealed class TaskbarWindow : WinBase
 
     // ---- 绘制 ----
 
-    private static string Label(Snapshot snap)
-        => !snap.Connected ? "--" : WattStyle.Format(snap.TotalWatts) + "W";
-
     private Font Font2()
     {
         float pt = (float)(FontPt * _scale);
@@ -365,8 +376,8 @@ internal sealed class TaskbarWindow : WinBase
             parentY = pr.Top;
         }
 
-        string text = Label(_snap);
-        Color color = _snap.Connected ? WattStyle.Total(_snap.TotalWatts) : WattStyle.Dim;
+        string text = _text;
+        Color color = _color;
         var font = Font2();
 
         // 子窗口的 UpdateLayeredWindow 坐标是「父客户区坐标」，不是屏幕坐标

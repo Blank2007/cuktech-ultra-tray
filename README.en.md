@@ -293,6 +293,28 @@ Right-clicking the tray icon gets you this menu; a left-click just shows or hide
 The icon is a status badge, not a gauge: a rounded square with a white lightning bolt, green while connected and grey while disconnected.
 0.4.0 dropped the icon styles and the power digits (five styles became one) — the wattage lives on the taskbar digit strip, and hovering the tray icon shows the total plus the four-port breakdown in the tooltip.
 
+### Several chargers
+
+With two or more (up to four), each charger gets a panel of its own, titled with the name you gave it:
+
+![Two devices, two panels](docs/shot-two-panels.png)
+
+* Pair the next one through the tray menu: "re-pair device…" runs the same wizard, and it does **not** overwrite the
+  first one (the same MAC just refreshes that device's token)
+* To rename: tray menu → "Devices (N)" → a device → "Rename…". That input box is self-drawn and has **no IME** —
+  copy a Chinese name beforehand and paste it with Ctrl+V; leave it empty to keep the automatic name
+  (e.g. "10 号 Ultra · 61A0")
+* Each panel remembers its own position, pinned state, always-on-top state, current tab and chart span
+* The tray icon shows or hides all of them together; every pinned panel comes back where it was left
+* The taskbar number uses `/` with more than one device (`20.1/32.2W`); an offline device shows `--`, and the tray
+  tooltip starts with the total plus one line per device
+* The "Devices (N)" submenu can also **disable** a device (stop connecting, hide its panel) or **forget** it
+  (delete its config; asks once)
+* One failing device does not disturb the others: they start one after another (next one after the previous is ready,
+  or 6 s), each with a phase offset
+
+![Rename window](docs/shot-rename.png)
+
 ### Day-to-day use
 
 * The program has no main window; it just lives in the tray. On startup it pops the panel once in the bottom right corner (numbers start flowing after about 4 s of authentication) and tucks it away if nobody touches it for 12 s

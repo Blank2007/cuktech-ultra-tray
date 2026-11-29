@@ -31,27 +31,58 @@ internal sealed class DeviceHub : IDeviceView
         {
             var client = new DeviceClient(p, settings, ui);
             _all.Add(new Entry { Profile = p, Client = client });
-
-            client.Updated += snap =>
-            {
-                AnyUpdated?.Invoke(p, snap);
-                if (ReferenceEquals(_current, client)) Updated?.Invoke(snap);
-            };
-            client.SettingsUpdated += s =>
-            {
-                if (ReferenceEquals(_current, client)) SettingsUpdated?.Invoke(s);
-            };
-            client.CaptureUpdated += a =>
-            {
-                if (ReferenceEquals(_current, client)) CaptureUpdated?.Invoke(a);
-            };
-            client.CaptureFinished += r =>
-            {
-                if (ReferenceEquals(_current, client)) CaptureFinished?.Invoke(r);
-            };
+            Wire(p, client);
         }
 
         _current = (_all.FirstOrDefault(e => e.Profile.IsComplete) ?? _all.FirstOrDefault())?.Client;
+    }
+
+    /// <summary>把一台设备的事件接到车队上：任意一台都往上抛，只有当前那台的才冒充「本机」。</summary>
+    private void Wire(DeviceProfile p, DeviceClient client)
+    {
+        client.Updated += snap =>
+        {
+            AnyUpdated?.Invoke(p, snap);
+            if (ReferenceEquals(_current, client)) Updated?.Invoke(snap);
+        };
+        client.SettingsUpdated += s =>
+        {
+            if (ReferenceEquals(_current, client)) SettingsUpdated?.Invoke(s);
+        };
+        client.CaptureUpdated += a =>
+        {
+            if (ReferenceEquals(_current, client)) CaptureUpdated?.Invoke(a);
+        };
+        client.CaptureFinished += r =>
+        {
+            if (ReferenceEquals(_current, client)) CaptureFinished?.Invoke(r);
+        };
+    }
+
+    /// <summary>
+    /// 设备表变了（向导刚配对完；0.6.x 以后在设置里启用/停用某台也走这里）：
+    /// 把手上这些连接全部丢掉，按当前 settings.Devices 重新建一遍。
+    /// 旧的异步停掉、不等它 —— 配对完马上要重连，等反而是拖时间。
+    /// </summary>
+    public void Rebuild()
+    {
+        var old = _all.ToArray();
+        _all.Clear();
+        _current = null;
+        foreach (var e in old)
+        {
+            var c = e.Client;
+            _ = Task.Run(async () => { try { await c.StopAsync().ConfigureAwait(false); } catch { } });
+        }
+
+        foreach (var p in _settings.Devices.Where(d => d.Enabled).ToList())
+        {
+            var client = new DeviceClient(p, _settings, _ui);
+            _all.Add(new Entry { Profile = p, Client = client });
+            Wire(p, client);
+        }
+        _current = (_all.FirstOrDefault(e => e.Profile.IsComplete) ?? _all.FirstOrDefault())?.Client;
+        LogSink.Write("[hub] 重建 n=" + _all.Count);
     }
 
     // ==================== 车队信息 ====================
@@ -61,6 +92,16 @@ internal sealed class DeviceHub : IDeviceView
 
     /// <summary>当前在看的那台（界面上的「这台」）。</summary>
     public DeviceProfile? CurrentProfile => _current?.Profile;
+
+    /// <summary>
+    /// 每台自己的界面门面（按配置顺序）。0.6.0 起每台一块独立面板，
+    /// 各自订阅自己那台的 Updated —— 面板 A 收到的是 A 的读数，跟 B 互不干扰。
+    /// </summary>
+    public IReadOnlyList<(DeviceProfile Profile, IDeviceView View)> Views
+        => _all.Select(e => (e.Profile, (IDeviceView)e.Client)).ToList();
+
+    /// <summary>某一台的门面；没有这台（被停用 / 删掉了）返回 null。</summary>
+    public IDeviceView? ViewOf(string id) => _all.FirstOrDefault(x => x.Profile.Id == id)?.Client;
 
     /// <summary>每台设备当前的读数（任务栏 / tooltip 用）。</summary>
     public Snapshot SnapshotOf(string id)
@@ -284,7 +325,17 @@ internal static class MultiDeviceSelfTest
         broken.Devices.Add(new DeviceProfile { Mac = "3C:CD:73:27:61:A0", TokenHex = "xyz" });
         Check("token 不对不算配好", !broken.IsComplete);
 
-        LogSink.Write("[multi-selftest] " + (bad == 0 ? "ok 迁移/唯一键/名字/Primary/AddOrUpdate 全过" : "failed " + bad));
+        // 7) 任务栏那串的拼法（/ 分隔、掉线写 --、四台起留省略号）
+        Check("单台 32.2W", TrayApp.ComposeWidgetLabel(new[] { (true, 32.2) }, out _) == "32.2W");
+        Check("单台没连写 --", TrayApp.ComposeWidgetLabel(new[] { (false, 0.0) }, out _) == "--");
+        Check("两台 20.1/32.2W", TrayApp.ComposeWidgetLabel(new[] { (true, 20.1), (true, 32.2) }, out _) == "20.1/32.2W");
+        Check("掉线那台写 --", TrayApp.ComposeWidgetLabel(new[] { (true, 20.1), (false, 0.0) }, out _) == "20.1/--W");
+        Check("都没连是 --/--W", TrayApp.ComposeWidgetLabel(new[] { (false, 0.0), (false, 0.0) }, out bool noneOn) == "--/--W" && !noneOn);
+        Check("三台全写", TrayApp.ComposeWidgetLabel(new[] { (true, 1.0), (true, 2.0), (true, 3.0) }, out _) == "1.0/2.0/3.0W");
+        Check("四台留省略号",
+            TrayApp.ComposeWidgetLabel(new[] { (true, 1.0), (true, 2.0), (true, 3.0), (true, 4.0) }, out _) == "1.0/2.0/3.0/…W");
+
+        LogSink.Write("[multi-selftest] " + (bad == 0 ? "ok 迁移/唯一键/名字/Primary/AddOrUpdate/任务栏串 全过" : "failed " + bad));
         return bad == 0 ? 0 : 1;
     }
 }

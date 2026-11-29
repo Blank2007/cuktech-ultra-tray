@@ -292,8 +292,8 @@ internal sealed class WizardWindow : WinBase
     {
         if (_picked < 0 || _picked >= _devices.Count) return;
         var d = _devices[_picked];
-        _settings.Mac = d.Mac;
-        _settings.TokenHex = d.TokenHex;
+        // 0.6.0：同一个 MAC 只更新 token，新 MAC 追加一台 —— 第二次扫码不会再把这台顶掉
+        var profile = _settings.AddOrUpdate(d.Mac, d.TokenHex ?? string.Empty, d.Name ?? string.Empty);
         try { _settings.Save(); }
         catch (Exception ex)
         {
@@ -301,7 +301,8 @@ internal sealed class WizardWindow : WinBase
             SetStatus("写配置文件失败：" + Short(ex.Message), Bad);
             return;
         }
-        LogSink.Write("[wizard] 已配置 " + d.Name + " mac=" + d.Mac);
+        LogSink.Write("[wizard] 已配置 " + d.Name + " mac=" + d.Mac +
+                      " 共 " + _settings.Devices.Count + " 台（这台叫「" + profile.DisplayName + "」）");
         _cts?.Cancel();
         DoClose(true);
     }

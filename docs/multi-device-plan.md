@@ -297,3 +297,29 @@ internal sealed class DeviceHub : IDeviceView
 **先做 P1 + P2，再问一句 issue 作者。** 理由是：P1 对单台用户零风险，P2 之后他就能自己试「两台同时连」行不行 —— 真机验证拿到结果，再决定要不要花 P4 那 1 轮去做合计视图、要不要花 P5 那 1.5 轮把 mac 也跟上。
 
 P1 已经开工并跑完验收：`tools\check-ui.ps1 -StrictHash` 全绿（16 张渲染图、27 个点击区、121 行任务栏摆位），唯一变的一行是「关于」页上的版本号文字（0.5.10 → 0.6.0），单台行为与 0.5.10 逐像素一致。
+
+---
+
+## 11. P1 / P2 实际做了什么（2026-11-30 回填）
+
+计划里的「P2 一台一块面板 + 菜单 + 任务栏」一条没少，落地时还多出几件计划里没写细的事，记在这里备查。
+
+| 计划项 | 实际落点 |
+|---|---|
+| 数据层 `DeviceProfile` / v3 迁移 | `src\CuktechTray\Settings.cs`（`Devices`、`ConfigVersion`、`AddOrUpdate`、`SyncPrimary`、`Migrate`） |
+| `IDeviceView` 门面 | `src\CuktechTray\IDeviceView.cs`；`DeviceClient` 与 `DeviceHub` 都实现它，所以面板 / 设置窗 / 采集窗的方法体一行没动 |
+| 串行启动 + 相位错开 + 失败隔离 | `src\CuktechTrayAot\DeviceHub.cs` 的 `BootAsync`（前一台上线或等 6 秒、`stagger = Clamp(PollMs*(i+1)/n, 0, 2000)`） |
+| 每台一块面板 | `TrayApp._panels` + `ActivePanel` + `AddPanel` / `RebuildPanels`；面板状态（位置 / 固定 / 置顶 / 曲线时长）下沉到 `DeviceProfile` |
+| 任务栏 `/` 分隔 | `TrayApp.ComposeWidgetLabel`（纯函数，配 7 条 `--multi-selftest` 断言） |
+| 设备子菜单 | `TrayApp.DeviceItems`：每台一行 + 名字加粗标出焦点那块，子项「弹出来 / 改名为… / 停用·启用 / 忘记这台」 |
+| 计划外的第一件：改名窗口 | `src\CuktechTrayAot\RenameWindow.cs`（自绘，无输入法，中文靠 Ctrl+V）+ `--render-rename` 自查入口 |
+| 计划外的第二件：曲线分桶 | `PowerHistory` 从单例列表改成 `Dictionary<string, Series>`，按设备 id 存 |
+| 计划外的第三件：向导 upsert | `WizardWindow.Accept` 改调 `Settings.AddOrUpdate`，同一个 MAC 不再产生第二台 |
+
+真机上抓出来并修掉的两个 bug（都不在计划里，但都会让多设备形态根本不可用）：
+
+1. **固定面板在开机自启后不恢复**：开机自启写的是 `--tray-only`，而启动时「要不要弹面板」只看 `ShowOnStart`，于是固定到桌面的那几块永远不出现。现在只要有任意一块是固定状态就直接走恢复路径。
+2. **没显示出来的面板会把位置存成 (0,0)**：存盘循环每 100 ms 读一次 `GetWindowRect`，面板隐藏时它给的是 (0,0)，于是把用户拖好的坐标写坏。现在隐藏的面板跳过不记。
+
+验收：`--multi-selftest` 全过；`check-ui.ps1 -StrictHash` 全绿（17 张渲染图，含新增的改名窗）；一台真机（书房，已连接）+ 一台虚构 MAC（客厅，扫不到）同时跑，两块面板各显各的、第一台读数完全不受第二台失败影响。
+

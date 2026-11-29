@@ -4,6 +4,34 @@ This project first ran on just one of my own machines and was later put on GitHu
 what follows is organized by "what was done" rather than by release; the version numbers just
 kept climbing so they line up with the file versions inside the installers.
 
+## 0.6.0 — 2026-11-30
+
+One charger becomes several: each one gets its own little panel (issue #8).
+
+* **Settings became a device list** (`DeviceProfile` / `Settings.Devices` / `ConfigVersion` 2 → 3)
+  * Per device: MAC, token, name, enabled flag, plus panel position / pinned / always-on-top / chart span
+  * Old configs are migrated: the single device becomes the first entry, and the top-level `Mac` / `TokenHex`
+    keep mirroring it, so a config still works if you go back to 0.5.x
+* **One panel per charger** (`TrayApp._panel` → a `_panels` list, `PanelWindow` bound to a `DeviceProfile`)
+  * The title bar shows that device's own name (the product name when there is only one), and readings / controls /
+    modes / charts stay separate — chart history is stored per device (`PowerHistory` keyed by device)
+  * Clicking the tray icon shows or hides all of them together; every pinned panel comes back where it was left
+  * New panels fan out to the left one panel-width + 12 px at a time, so they do not stack into what looks like one
+* **The taskbar number uses `/` with more than one device** (`TrayApp.ComposeWidgetLabel`)
+  * Like `20.1/32.2W` — one `W` at the end; an offline device shows `--`; past three devices it appends `…`;
+    the widget gets wider as the text grows
+  * The tray tooltip still starts with the total
+* **A "device" submenu in the tray menu**: one line per device with its name and current wattage; picking one brings
+  that panel to the front. The submenu also renames, enables / disables and forgets a device (forgetting asks first)
+* **Rename window** (`RenameWindow`): self-drawn, so it has no IME — copy a Chinese name elsewhere and paste it with
+  Ctrl+V; leave it empty to fall back to the automatic name (e.g. "10 号 Ultra · 61A0")
+* **The pairing wizard upserts** instead of overwriting: pairing the same MAC again only refreshes its token
+* **How several devices connect**: they start one after another (next one after the previous is ready, or 6 s), each
+  with a phase offset, and one failing device does not disturb the others
+* Two real-machine bugs fixed: pinned panels did not come back on a `--tray-only` (auto-start) launch, and a panel that
+  was not visible got its position saved as (0,0), wiping the spot the user had dragged it to
+* Version 0.5.10 → **0.6.0**
+
 ## 0.5.10 — 2026-11-29
 
 Three places in the install and update path that looked fine but could go wrong, fixed from a code review.
