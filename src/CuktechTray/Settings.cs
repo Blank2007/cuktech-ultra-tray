@@ -13,16 +13,75 @@ internal sealed partial class SettingsJsonContext : JsonSerializerContext
 {
 }
 
+/// <summary>
+/// 一台充电器的配置（0.6.0 起支持多台同时连）。
+/// 注意面板的「固定 / 位置 / 置顶 / 曲线时长」也搬到这里了 —— 每台一块面板，各自记各自的；
+/// 原来这几个字段写在 Settings 上，是「全程序只有一块面板」的遗留。
+/// </summary>
+internal sealed class DeviceProfile
+{
+    public string Mac { get; set; } = "";
+
+    /// <summary>给这台起的名字（「书房」「客厅」）；空着就用 MAC 末四位自动拼一个。</summary>
+    public string Name { get; set; } = "";
+
+    public string TokenHex { get; set; } = "";
+
+    /// <summary>用户把它关掉（不再连它）时置 false；配置留着，随时能再打开。</summary>
+    public bool Enabled { get; set; } = true;
+
+    // ---- 以下是 0.6.0 从 Settings 下沉过来的「面板状态」，每台一份 ----
+
+    public bool PanelPinned { get; set; }
+    public int PanelX { get; set; } = int.MinValue;
+    public int PanelY { get; set; } = int.MinValue;
+    public bool PanelAlwaysOnTop { get; set; }
+    public int ChartSeconds { get; set; } = 60;
+
+    /// <summary>拿 MAC 当唯一键（统一小写冒号形式，避免大小写不一致时认成两台）。</summary>
+    [JsonIgnore]
+    public string Id => Mac.Trim().ToLowerInvariant();
+
+    [JsonIgnore]
+    public bool IsComplete =>
+        Mac.Trim().Length > 0 &&
+        TokenHex.Length == 24 && TokenHex.All(Uri.IsHexDigit);
+
+    [JsonIgnore]
+    public byte[] TokenBytes => Convert.FromHexString(TokenHex);
+
+    /// <summary>没起名字时的默认名：「10 号 Ultra · 61A0」（MAC 末四位，两台一眼能分开）。</summary>
+    [JsonIgnore]
+    public string AutoName
+    {
+        get
+        {
+            var hex = Mac.Replace(":", "").Trim();
+            return hex.Length >= 4 ? "10 号 Ultra · " + hex[^4..].ToUpperInvariant() : "10 号 Ultra";
+        }
+    }
+
+    /// <summary>界面和 tooltip 上显示的名字。</summary>
+    [JsonIgnore]
+    public string DisplayName => string.IsNullOrWhiteSpace(Name) ? AutoName : Name.Trim();
+}
+
 /// <summary>托盘程序的本地配置：设备 MAC + 12 字节登录 token（从工具链导出的 result.json 自动导入）。</summary>
 internal sealed class Settings
 {
-    private const int CurrentConfigVersion = 2;
+    private const int CurrentConfigVersion = 3;
 
     /// <summary>配置结构版本，用来把老配置迁移到新语义（0 = 旧版，没写过这个字段）。</summary>
     public int ConfigVersion { get; set; }
 
     public string Mac { get; set; } = "";
     public string TokenHex { get; set; } = "";
+
+    /// <summary>
+    /// 多台设备的配置（0.6.0 起）。上面那两个 Mac/TokenHex 变成「第一台的镜像」：
+    /// 存盘时从 Devices[0] 同步过去，这样用户退回 0.5.x 的老版本仍然能连第一台。
+    /// </summary>
+    public List<DeviceProfile> Devices { get; set; } = new();
     public int PollMs { get; set; } = 1000;
     public bool AutoStart { get; set; }
     public bool ShowTenthsOfWatt { get; set; } = true;
@@ -148,6 +207,9 @@ internal sealed class Settings
                     // v1：常驻面板不再等于「总在最前」。旧配置里那个 true 是程序自己写的，不是用户选的。
                     // v2：修「锁屏后回来面板偶尔还压在最上面」——把历史遗留的置顶标志再清一次，
                     //     真想要置顶在面板右键菜单里重新勾一次即可（默认就是关的）。
+                    // v3：支持多台 —— 把「只有一台」的老配置搬进 Devices，面板的位置/固定/置顶/曲线时长
+                    //     一起搬给第一台，用户原来固定好的那块位置不会丢。
+                    s.Migrate();
                     if (s.ConfigVersion < CurrentConfigVersion || !s.IsComplete)
                     {
                         s.ConfigVersion = CurrentConfigVersion;
@@ -160,22 +222,92 @@ internal sealed class Settings
         }
 
         var fresh = new Settings { ConfigVersion = CurrentConfigVersion };
-        if (fresh.ImportFromTokenResult()) fresh.Save();
+        fresh.ImportFromTokenResult();
+        fresh.Migrate();
+        if (fresh.IsComplete) fresh.Save();
         return fresh;
     }
 
+    /// <summary>至少有一台能连（老版本只认顶层那对 Mac/TokenHex，这里两个都算上）。</summary>
     [System.Text.Json.Serialization.JsonIgnore]
-    public bool IsComplete =>
+    public bool IsComplete => Devices.Any(d => d.IsComplete) || LegacyComplete;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    private bool LegacyComplete =>
         !string.IsNullOrWhiteSpace(Mac) &&
         TokenHex.Length == 24 && TokenHex.All(Uri.IsHexDigit);
 
+    /// <summary>默认要连的那台：优先「启用且配好」的第一台。</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public DeviceProfile? Primary =>
+        Devices.FirstOrDefault(d => d.Enabled && d.IsComplete)
+        ?? Devices.FirstOrDefault(d => d.IsComplete)
+        ?? Devices.FirstOrDefault();
+
+    /// <summary>启用的设备，按配置顺序 —— 启动时按这个顺序串行连。</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public List<DeviceProfile> Active => Devices.Where(d => d.Enabled && d.IsComplete).ToList();
+
     [System.Text.Json.Serialization.JsonIgnore]
     public byte[] TokenBytes => Convert.FromHexString(TokenHex);
+
+    /// <summary>
+    /// v2 → v3 迁移：把「只有一台」的老配置搬进 Devices。
+    /// 幂等 —— Devices 里已经有东西就什么都不做，每次 Load 都跑一遍也无害。
+    /// </summary>
+    internal void Migrate()
+    {
+        if (Devices.Count == 0 && !string.IsNullOrWhiteSpace(Mac))
+        {
+            Devices.Add(new DeviceProfile
+            {
+                Mac = Mac.Trim(),
+                TokenHex = TokenHex.Trim().ToLowerInvariant(),
+                Enabled = true,
+                // 面板状态一起搬给第一台：老用户固定好的那块位置不该因为升级而丢
+                PanelPinned = PanelPinned,
+                PanelX = PanelX,
+                PanelY = PanelY,
+                PanelAlwaysOnTop = PanelAlwaysOnTop,
+                ChartSeconds = ChartSeconds,
+            });
+        }
+        SyncPrimary();
+    }
+
+    /// <summary>把 Devices[0] 的登录信息镜像回顶层 Mac/TokenHex（0.5.x 靠这两个字段吃饭）。</summary>
+    public void SyncPrimary()
+    {
+        if (Devices.Count == 0) return;
+        Mac = Devices[0].Mac;
+        TokenHex = Devices[0].TokenHex;
+    }
+
+    /// <summary>配对结果落盘：同一个 MAC 就更新 token，新 MAC 就追加一台（向导用）。</summary>
+    public DeviceProfile AddOrUpdate(string mac, string tokenHex, string name = "")
+    {
+        var id = mac.Trim().ToLowerInvariant();
+        var p = Devices.FirstOrDefault(d => d.Id == id);
+        if (p is null)
+        {
+            p = new DeviceProfile { Mac = mac.Trim(), TokenHex = tokenHex.Trim().ToLowerInvariant(), Name = name.Trim() };
+            Devices.Add(p);
+        }
+        else
+        {
+            if (tokenHex.Trim().Length > 0) p.TokenHex = tokenHex.Trim().ToLowerInvariant();
+            if (name.Trim().Length > 0) p.Name = name.Trim();
+            p.Enabled = true;
+        }
+        SyncPrimary();
+        return p;
+    }
 
     public void Save()
     {
         try
         {
+            SyncPrimary();
             File.WriteAllText(FilePath, JsonSerializer.Serialize(this, SettingsJsonContext.Default.Settings));
         }
         catch { /* 只读目录下静默失败，不影响运行 */ }

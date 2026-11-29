@@ -9,9 +9,10 @@ namespace CuktechTray;
 /// 后台设备客户端：连接 → 认证 → 轮询四口功率，掉线自动重连。
 /// 所有 UI 事件都通过构造时捕获的 SynchronizationContext 回到界面线程。
 /// </summary>
-internal sealed class DeviceClient
+internal sealed class DeviceClient : IDeviceView
 {
     private readonly Settings _settings;
+    private readonly DeviceProfile _profile;
     private readonly SynchronizationContext? _ui;
     private readonly ManualResetEventSlim _linkLost = new(false);
 
@@ -19,12 +20,23 @@ internal sealed class DeviceClient
     private CancellationTokenSource? _sessionCts;
     private Task? _loop;
 
+    /// <summary>单台版本的便捷构造：拿配置里「默认那台」。等价于 0.5.x 的行为。</summary>
     public DeviceClient(Settings settings, SynchronizationContext? ui)
+        : this(settings.Primary ?? new DeviceProfile { Mac = settings.Mac, TokenHex = settings.TokenHex }, settings, ui)
     {
+    }
+
+    /// <summary>多台版本：每台一个 client，各自绑自己的 profile（MAC / token）。</summary>
+    public DeviceClient(DeviceProfile profile, Settings settings, SynchronizationContext? ui)
+    {
+        _profile = profile;
         _settings = settings;
         _ui = ui;
         WinRtMibleLink.Diag = s => Log(s);
     }
+
+    /// <summary>这个 client 负责的那台设备。</summary>
+    public DeviceProfile Profile => _profile;
 
     public event Action<Snapshot>? Updated;
 
@@ -669,7 +681,7 @@ internal sealed class DeviceClient
 
     private async Task RunSessionAsync(CancellationToken sessionCt, CancellationToken appCt)
     {
-        var addr = ParseMac(_settings.Mac);
+        var addr = ParseMac(_profile.Mac);
         PublishStatus("正在连接…", connected: false);
 
         await using var link = await WinRtMibleLink.ConnectAsync(addr, sessionCt).ConfigureAwait(false);
@@ -683,7 +695,7 @@ internal sealed class DeviceClient
         }
         catch { }
 
-        var session = new MibleSession(link, _settings.TokenBytes);
+        var session = new MibleSession(link, _profile.TokenBytes);
         _session = session;
         link.BytesReceived += (ch, data) => session.OnNotification(ch, data);
         session.PushReceived += OnPush;
