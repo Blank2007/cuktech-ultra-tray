@@ -68,6 +68,8 @@ internal static class Program
         a.Equals("--install-selftest", StringComparison.OrdinalIgnoreCase) ||
         a.Equals("--multi-selftest", StringComparison.OrdinalIgnoreCase) ||
         a.StartsWith("--render", StringComparison.OrdinalIgnoreCase) ||
+        a.StartsWith("--countdown-probe", StringComparison.OrdinalIgnoreCase) ||
+        a.StartsWith("--port-switch-poll", StringComparison.OrdinalIgnoreCase) ||
         a.EndsWith("-probe", StringComparison.OrdinalIgnoreCase));
 
     private static int Real(string[] args)
@@ -95,6 +97,45 @@ internal static class Program
 
         // 多设备数据层：老配置迁移、Primary/Active 选择规则、配对落盘去重
         if (Has(args, "--multi-selftest")) return MultiDeviceSelfTest.Run();
+
+        // 定时关闭的调度逻辑（纯内存，不连充电器）：时间算子 + 挂起 / 补执行 / 作废
+        if (Has(args, "--timer-selftest")) return TimerService.SelfTest.Run();
+
+        // 端口开关位掩码（PIID 16）：定时关闭写的就是它，验收时用它把设备恢复成四口全开
+        if (args.Any(a => a.StartsWith("--port-switch-probe", StringComparison.OrdinalIgnoreCase)))
+        {
+            var spec = args.FirstOrDefault(a => a.StartsWith("--port-switch-probe=", StringComparison.OrdinalIgnoreCase))
+                ?.Substring("--port-switch-probe=".Length) ?? "";
+            return CountdownProbe.SwitchAsync(Settings.Load(), spec).GetAwaiter().GetResult();
+        }
+
+        // 写完端口开关之后回读到底晚多久（临时诊断，见 CountdownProbe.PollAsync 的注释）
+        if (args.Any(a => a.StartsWith("--port-switch-poll", StringComparison.OrdinalIgnoreCase)))
+        {
+            var spec = args.FirstOrDefault(a => a.StartsWith("--port-switch-poll=", StringComparison.OrdinalIgnoreCase))
+                ?.Substring("--port-switch-poll=".Length) ?? "";
+            return CountdownProbe.PollAsync(Settings.Load(), spec).GetAwaiter().GetResult();
+        }
+
+        // 定时关闭的端到端取证：到点真的把端口关掉（跟托盘里跑的是同一套代码）
+        if (args.Any(a => a.Equals("--timer-probe", StringComparison.OrdinalIgnoreCase)
+                        || a.StartsWith("--timer-probe=", StringComparison.OrdinalIgnoreCase)))
+        {
+            int mins = 2;
+            var spec = args.FirstOrDefault(a => a.StartsWith("--timer-probe=", StringComparison.OrdinalIgnoreCase))
+                ?.Substring("--timer-probe=".Length);
+            if (int.TryParse(spec, out int v)) mins = v;
+            return TimerProbe.RunAsync(Settings.Load(), mins).GetAwaiter().GetResult();
+        }
+
+        // 定时断电（PIID 9~12）的语义取证：单位、0 是否取消、回读是设定值还是剩余
+        if (args.Any(a => a.Equals("--countdown-probe", StringComparison.OrdinalIgnoreCase)
+                        || a.StartsWith("--countdown-probe=", StringComparison.OrdinalIgnoreCase)))
+        {
+            var spec = args.FirstOrDefault(a => a.StartsWith("--countdown-probe=", StringComparison.OrdinalIgnoreCase))
+                ?.Substring("--countdown-probe=".Length) ?? "";
+            return CountdownProbe.RunAsync(Settings.Load(), spec).GetAwaiter().GetResult();
+        }
 
         // 文件名里的版本号跟 exe 里的真实版本对不上（用户把新版直接覆盖到旧文件上，或者更新链路
         // 本身还是旧代码），就地改名。这一步必须放在单实例检查之前：托盘里已经有一份在跑的时候
@@ -306,6 +347,33 @@ internal static class Program
             consent.SaveRender(OutFile(args, "tmp-consent.png"));
             consent.Dispose();
             LogSink.Write("[probe] rendered consent");
+            return 0;
+        }
+
+        // 定时关闭窗自查（0.6.1）：两台的演示数据 + 两条定时，看排版
+        if (Has(args, "--render-timer"))
+        {
+            float ts = 1.25f;
+            foreach (var a in args)
+            {
+                if (!a.StartsWith("--render-scale=", StringComparison.OrdinalIgnoreCase)) continue;
+                if (float.TryParse(a.Substring("--render-scale=".Length), System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out float v)) ts = v;
+            }
+
+            var demo = new Settings();
+            var d1 = new DeviceProfile { Mac = "3C:CD:73:27:61:A0", Name = "书房", TokenHex = "00112233445566778899aabb" };
+            d1.Timers.Add(new TimerRule { Kind = "clock", AtLocal = "23:30", Port = -1 });
+            d1.Timers.Add(new TimerRule { Kind = "after", Minutes = 60, Port = 2 });
+            demo.Devices.Add(d1);
+            demo.Devices.Add(new DeviceProfile { Mac = "AA:BB:CC:DD:EE:02", Name = "客厅", TokenHex = "00112233445566778899aabb" });
+
+            using var twin = new TimerWindow(demo, d1);
+            if (!twin.IsValid) return 3;
+            twin.ForceScale(ts);
+            twin.UseDemoData();
+            twin.SaveRender(OutFile(args, "tmp-timer.png"));
+            LogSink.Write("[probe] rendered timer");
             return 0;
         }
 

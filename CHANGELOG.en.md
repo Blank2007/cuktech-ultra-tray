@@ -4,6 +4,43 @@ This project first ran on just one of my own machines and was later put on GitHu
 what follows is organized by "what was done" rather than by release; the version numbers just
 kept climbing so they line up with the file versions inside the installers.
 
+## 0.6.1 — 2026-11-30
+
+Scheduled shutdown: let the charger cut power on its own instead of waiting around to unplug.
+
+* **Two execution paths** — the only difference is who acts when the moment comes:
+  * One port, N minutes from now (15 / 30 / 60 / 120 min) -> writes the on-device countdown (PIID 9-12, minutes), so the
+    **charger itself** cuts that port and the PC does not even need to be on
+  * A clock time (today 22:30, or every day 23:00) or "all ports" -> the local `TimerService` writes the port switch mask
+    (PIID 16) when the moment comes; the PC must be on
+* **Three ways in**:
+  * Tray menu -> "Scheduled shutdown": 30 min / 1 hour / 2 hours / Custom... / cancel one rule
+  * **Click a port name on the panel's control page** (C1 / C3+A ...) for that port's little menu; the name turns green on hover
+  * "Custom..." opens `TimerWindow`: pick the device, the port, a duration or a clock time, and whether it repeats daily,
+    with a preview line at the bottom that says plainly who will execute it
+* **Oversleeping and disconnects are both handled** (`TimerService`):
+  * The time base is wall clock `DateTime.Now`, not `TickCount` (which stops while the machine sleeps)
+  * A moment missed by up to **2 hours** runs once on wake and is logged; beyond 2 hours a one-shot rule is dropped with a
+    balloon instead of firing the next day out of nowhere
+  * Not connected at that moment is not a failure: it retries every second for up to **5 minutes**, then gives up and says so
+  * Daily rules de-duplicate on `LastFireUnix`, so the grace window cannot fire the same rule repeatedly
+* **Fixed two operator bugs in `TimerRule.Due`**: a one-shot clock time never expired (once `now - today > 2h` the date had
+  already rolled over, so it recomputed "today 22:30" and a machine that slept through it would fire the next day) — it is
+  now anchored to `CreatedUnix`; and the `Daily` branch could not trigger at all at the exact minute
+* **Fixed false failures caused by a late read-back on the port switch** (`DeviceClient.VerifyMaskAsync`):
+  * Measured on real hardware with the new diagnostic `--port-switch-poll`: the SET does change the state, but the GET right
+    after it often returns the old value — writing `0x00` reads back `0x0f`, writing `0x0f` reads back `0x00`, and the new
+    value shows up **1.2-2.4 s** later
+  * The first cut of scheduled shutdown therefore reported "the timer was not set" even though the ports really went off, and
+    per-port switches could show the same fake failure
+  * Now the verification waits a beat and retries up to 4 times, succeeding as soon as one read matches; both
+    `SetPortSwitchAsync` and `SetPortEnabledAsync` go through it
+* **Checks**: `--timer-selftest` (time operators / pending / catch-up / drop, purely in memory) passes; `--timer-probe=2` runs
+  end to end on real hardware until the ports go off
+* `--render-timer` renders the timer window; the control page subtitle became "click the switch to cut/restore; click a port
+  name to schedule it"
+* Version 0.6.0 -> **0.6.1**
+
 ## 0.6.0 — 2026-11-30
 
 One charger becomes several: each one gets its own little panel (issue #8).

@@ -33,6 +33,10 @@ internal sealed class TrayApp : WinBase
 
     private readonly TrayIcon _tray;
 
+    /// <summary>定时关闭的调度器（0.6.1）：每秒过一遍每台设备上存着的定时。</summary>
+    private readonly TimerService? _timer;
+    private long _timerAt = -1;
+
     private TaskbarWindow? _widget;
     private WizardWindow? _wizard;
     private long _wizardAt = -1;
@@ -83,6 +87,11 @@ internal sealed class TrayApp : WinBase
         _icon = WattIcon.Create(ColorOff);
         _iconKey = "off";
         _tray.Add(_icon, "酷态科 10 号 Ultra");
+
+        // 定时关闭（0.6.1）：调度逻辑跟界面分开，这里只把「真去关」的权力交给 DeviceHub。
+        // 气泡走 _tray，所以必须等它建好之后才能构造。
+        _timer = new TimerService(settings, new HubTimerSink(_hub), (title, text) =>
+            _ui.Post(_ => _tray.ShowBalloon(title, text, Native.NIIF_INFO), null));
 
         // 只在「蹲托盘、不弹面板」的启动方式下介绍一次自己的位置，免得第一次用的人找不到图标
         if (showOnStart == ShowOnStart.None && !settings.ShowedTrayTip)
@@ -153,6 +162,7 @@ internal sealed class TrayApp : WinBase
         panel.RestorePinned(PinnedOf(profile));
         panel.SetAlwaysOnTop(TopMostOf(profile));
         panel.PinChanged += () => OnPinChanged(panel);
+        panel.PortTimerRequested = i => ShowPortTimerMenu(panel, i);
         _panels.Add(panel);
         return panel;
     }
@@ -271,6 +281,13 @@ internal sealed class TrayApp : WinBase
                 SetPanelX(panel.Profile, r.Left);
                 SetPanelY(panel.Profile, r.Top);
                 _saveAt = now + 1200;
+            }
+
+            // 定时关闭：1 秒一次就够（时间基准是墙钟，跟这个 100ms 定时器无关）
+            if (_timer is not null && now >= _timerAt)
+            {
+                _timerAt = now + 900;
+                _timer.Tick(DateTime.Now);
             }
 
             if (_saveAt >= 0 && now >= _saveAt)
@@ -668,6 +685,7 @@ internal sealed class TrayApp : WinBase
         {
             MenuEntry.Item("设备设置（息屏 / 定时断电 / 协议）…", OpenDeviceSettings),
             MenuEntry.Item("单口采集（按秒算电量）…", OpenCapture),
+            MenuEntry.WithSub(TimerSubTitle(), TimerItems()),
             MenuEntry.WithSub("充电模式", modeItems.ToArray()),
             MenuEntry.CheckItem("固定面板到桌面", panel.Pinned, () => panel.TogglePin()),
             MenuEntry.CheckItem("面板始终在最前", panel.AlwaysOnTop, ToggleAlwaysOnTop),
@@ -1114,6 +1132,237 @@ internal sealed class TrayApp : WinBase
     // 三个自绘小窗共用一把「一次只开一个」的闸：它们各自跑自己的消息循环，
     // 叠成两层嵌套循环时 Esc / 关窗的归属会变得说不清。
     private bool _modalOpen;
+
+    // ---------------- 定时关闭（0.6.1） ----------------
+
+    /// <summary>子菜单抬头：有几条定时就写几条，多台时点明作用在哪台上。</summary>
+    private string TimerSubTitle()
+    {
+        var p = ActivePanel.Profile;
+        int n = p?.Timers.Count ?? 0;
+        string title = n > 0 ? "定时关闭（" + n + " 条）" : "定时关闭";
+        if (_panels.Count > 1 && p is not null) title += " · " + p.DisplayName;
+        return title;
+    }
+
+    /// <summary>
+    /// 「定时关闭」子菜单。系统菜单只支持一层子菜单，所以这里的快捷项都是「关全部口」——
+    /// 想只关某口或者定到某个钟点，进「自定义…」那个窗口选。
+    /// </summary>
+    private MenuEntry[] TimerItems()
+    {
+        var p = ActivePanel.Profile;
+        if (p is null) return new[] { MenuEntry.Dim("还没配对设备") };
+
+        var list = new List<MenuEntry>
+        {
+            MenuEntry.Dim(_panels.Count > 1 ? "下面是「" + p.DisplayName + "」的" : "到点关全部口"),
+            MenuEntry.Item("30 分钟后关全部口", () => QuickTimer(30)),
+            MenuEntry.Item("1 小时后关全部口", () => QuickTimer(60)),
+            MenuEntry.Item("2 小时后关全部口", () => QuickTimer(120)),
+            MenuEntry.Item("自定义（选口 / 选钟点）…", OpenTimerWindow),
+        };
+
+        if (p.Timers.Count > 0)
+        {
+            list.Add(MenuEntry.Sep());
+            foreach (var t in p.Timers.Take(6))
+            {
+                var rule = t;
+                list.Add(MenuEntry.Item("取消：" + rule.WhenLabel + " " + rule.WhatLabel, () => CancelTimer(p, rule)));
+            }
+            if (p.Timers.Count > 1)
+                list.Add(MenuEntry.Item("全部取消（" + p.Timers.Count + " 条）", () => CancelAllTimers(p)));
+        }
+        return list.ToArray();
+    }
+
+    /// <summary>菜单里的快捷项：一律「关全部口」，由本机执行（设备端倒计时只支持单口）。</summary>
+    private void QuickTimer(int minutes)
+    {
+        if (ActivePanel.Profile is not { } p) return;
+        if (!AddTimer(p, new TimerRule
+            {
+                Kind = "after",
+                Minutes = minutes,
+                Port = -1,
+                CreatedUnix = DateTimeOffset.Now.ToUnixTimeSeconds(),
+            })) return;
+
+        LogSink.Write("[timer] 新增 device=" + p.DisplayName + " " + minutes + " 分钟后关全部口");
+        SetStatus(minutes + " 分钟后关全部口（" + p.DisplayName + "）", 8);
+    }
+
+    /// <summary>加一条本机定时（太长的列表不让人无限堆，留 12 条上限）。</summary>
+    private bool AddTimer(DeviceProfile p, TimerRule rule)
+    {
+        if (p.Timers.Count >= 12)
+        {
+            SetStatus("定时太多了（上限 12 条），先取消几条");
+            return false;
+        }
+        p.Timers.Add(rule);
+        _settings.Save();
+        return true;
+    }
+
+    private void CancelTimer(DeviceProfile p, TimerRule rule)
+    {
+        if (!p.Timers.Remove(rule)) return;
+        _settings.Save();
+        LogSink.Write("[timer] 取消 device=" + p.DisplayName + " " + rule.WhenLabel + " " + rule.WhatLabel);
+        SetStatus("取消了「" + rule.WhenLabel + " " + rule.WhatLabel + "」", 6);
+    }
+
+    private void CancelAllTimers(DeviceProfile p)
+    {
+        int n = p.Timers.Count;
+        if (n == 0) return;
+        p.Timers.Clear();
+        _settings.Save();
+        LogSink.Write("[timer] 全部取消 device=" + p.DisplayName + " n=" + n);
+        SetStatus("把 " + p.DisplayName + " 的 " + n + " 条定时都取消了", 6);
+    }
+
+    /// <summary>
+    /// 面板控制页点头口名弹出来的小菜单（0.6.1）：几档常用时长直接写设备端倒计时
+    /// （设备自己断电，电脑关着也有效），想按钟点或者关全部口就走「更多定时…」那个窗口。
+    /// </summary>
+    private void ShowPortTimerMenu(PanelWindow panel, int index)
+    {
+        if (_modalOpen) return;
+        var profile = panel.Profile;
+        if (profile is null) return;
+        var view = _hub.ViewOf(profile.Id);
+        if (view is null) return;
+        if (!view.IsReady)
+        {
+            SetStatus("「" + profile.DisplayName + "」现在没连着，先等它连上", 6);
+            return;
+        }
+
+        string name = Snapshot.PortNames[index];
+        var items = new List<MenuEntry>
+        {
+            MenuEntry.Dim(name + " 多久之后断电"),
+            MenuEntry.Item("15 分钟后", () => SetPortCountdown(profile, view, index, 15)),
+            MenuEntry.Item("30 分钟后", () => SetPortCountdown(profile, view, index, 30)),
+            MenuEntry.Item("1 小时后", () => SetPortCountdown(profile, view, index, 60)),
+            MenuEntry.Item("2 小时后", () => SetPortCountdown(profile, view, index, 120)),
+            MenuEntry.Sep(),
+            MenuEntry.Item("取消 " + name + " 的倒计时", () => SetPortCountdown(profile, view, index, 0)),
+            MenuEntry.Item("更多定时（钟点 / 关全部口）…", OpenTimerWindow),
+        };
+
+        Native.GetCursorPos(out var pt);
+        NativeMenu.Show(Hwnd, items.ToArray(), pt.X, pt.Y);
+    }
+
+    private void SetPortCountdown(DeviceProfile profile, IDeviceView view, int port, int minutes)
+    {
+        string name = Snapshot.PortNames[port];
+        _ = Task.Run(async () =>
+        {
+            DeviceClient.ControlResult res;
+            try { res = await view.SetCountdownAsync(port, minutes).ConfigureAwait(false); }
+            catch (Exception ex) { res = new DeviceClient.ControlResult(false, ex.Message); }
+
+            _ui.Post(_ =>
+            {
+                if (res.Ok)
+                {
+                    string what = minutes == 0
+                        ? "把 " + name + " 的倒计时取消了"
+                        : minutes + " 分钟后关 " + name;
+                    SetStatus(what + "（充电器自己执行）", 8);
+                    _tray.ShowBalloon("定时定好了", profile.DisplayName + "：" + what + "。");
+                    LogSink.Write("[timer] 设备端倒计时 device=" + profile.DisplayName + " port=" + port + " min=" + minutes);
+                }
+                else
+                {
+                    SetStatus("写定时失败：" + res.Error, 8);
+                    _tray.ShowBalloon("定时没设上", res.Error ?? string.Empty, Native.NIIF_WARNING);
+                    LogSink.Write("[timer] 设备端倒计时失败 port=" + port + " min=" + minutes + " err=" + res.Error);
+                }
+            }, null);
+        });
+    }
+
+    private void OpenTimerWindow()
+    {
+        if (_modalOpen) return;
+        _modalOpen = true;
+        try
+        {
+            using var w = new TimerWindow(_settings, ActivePanel.Profile);
+            if (!w.IsValid) return;
+            var r = w.Ask();
+            if (r is null) return;                        // 关闭：什么都不动
+            ApplyTimerEdit(r);
+        }
+        finally { _modalOpen = false; }
+    }
+
+    /// <summary>
+    /// 把窗口里的选择落地。两条路：
+    /// 单口 + 「N 分钟后」→ 写设备端倒计时（PIID 9~12，设备自己断电，电脑关着也有效，实测有效）；
+    /// 其它 → 存进 settings，由 <see cref="TimerService"/> 到点执行（电脑得开着）。
+    /// </summary>
+    private void ApplyTimerEdit(TimerEditResult r)
+    {
+        if (r.Profile is not { } p) return;
+        string what = r.Port < 0 || r.Port > 3 ? "关全部口" : "只关 " + Snapshot.PortNames[r.Port];
+        string when = r.Kind == "after"
+            ? r.Minutes + " 分钟后"
+            : (r.Daily ? "每天 " : "今天 ") + r.AtLocal;
+
+        if (r.DeviceCountdown)
+        {
+            var view = _hub.ViewOf(p.Id);
+            if (view is null)
+            {
+                SetStatus("「" + p.DisplayName + "」现在没连着，这条没设上", 8);
+                return;
+            }
+
+            LogSink.Write("[timer] 写设备端倒计时 device=" + p.DisplayName + " port=" + r.Port + " min=" + r.Minutes);
+            _ = Task.Run(async () =>
+            {
+                DeviceClient.ControlResult res;
+                try { res = await view.SetCountdownAsync(r.Port, r.Minutes).ConfigureAwait(false); }
+                catch (Exception ex) { res = new DeviceClient.ControlResult(false, ex.Message); }
+
+                _ui.Post(_ =>
+                {
+                    if (res.Ok)
+                    {
+                        SetStatus("充电器会在 " + when + what + "（它自己执行）", 8);
+                        _tray.ShowBalloon("定时定好了", p.DisplayName + "：" + when + what + "，充电器自己会断电。");
+                    }
+                    else
+                    {
+                        SetStatus("写定时失败：" + res.Error, 8);
+                        _tray.ShowBalloon("定时没设上", res.Error ?? string.Empty, Native.NIIF_WARNING);
+                    }
+                }, null);
+            });
+            return;
+        }
+
+        if (!AddTimer(p, new TimerRule
+            {
+                Kind = r.Kind,
+                Minutes = r.Minutes,
+                AtLocal = r.AtLocal,
+                Daily = r.Daily,
+                Port = r.Port,
+                CreatedUnix = DateTimeOffset.Now.ToUnixTimeSeconds(),
+            })) return;
+
+        LogSink.Write("[timer] 新增本机定时 device=" + p.DisplayName + " " + when + " " + what
+                      + (r.Daily ? " daily" : ""));
+        SetStatus("定好了：" + when + what + "（本机执行，电脑得开着）", 10);
+    }
 
     private void OpenDeviceSettings()
     {

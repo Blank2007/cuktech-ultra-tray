@@ -95,6 +95,7 @@ $runs = @(
     @{ name = "render-about";    args = @("--render-about", "--render-scale=1.25") },
     @{ name = "render-consent";  args = @("--render-consent", "--render-scale=1.25") },
     @{ name = "render-rename";   args = @("--render-rename", "--render-scale=1.25") },
+    @{ name = "render-timer";    args = @("--render-timer", "--render-scale=1.25") },
     @{ name = "render-wizard";   args = @("--render-wizard", "--render-scale=1.25") },
     @{ name = "render-number";   args = @("--render-number", "--render-scale=1.25") },
     @{ name = "probe-taskbar";   args = @("--probe-taskbar") }

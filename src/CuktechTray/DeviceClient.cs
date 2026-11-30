@@ -130,18 +130,39 @@ internal sealed class DeviceClient : IDeviceView
             var w = await session.SendCommandAsync(2, 16, (uint)next, 6, ct).ConfigureAwait(false);
             if (w is null) return ControlResult.Fail("写入端口开关没有收到确认（设备无响应）");
 
-            var back = await session.SendCommandAsync(2, 16, null, 4, ct).ConfigureAwait(false);
-            if (back?.UIntValue is not uint now)
-                return ControlResult.Fail("已写入，但回读失败，实际状态未知（请点「刷新」查看）");
-
-            ApplyPortSwitch((int)now);
-            if ((int)now != next)
-                return ControlResult.Fail($"设备只接受了 0x{now:x2}（请求 0x{next:x2}），可能是数值越界或该口不支持");
-            return ControlResult.Success();
+            // 同一个「回读晚一拍」的坑：逐口开关也走重试确认（见 VerifyMaskAsync 的注释）
+            return await VerifyMaskAsync(session, next, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { return ControlResult.Fail("操作被取消"); }
         catch (Exception ex) { return ControlResult.Fail("写入失败：" + Humanize(ex)); }
         finally { _cmdLock.Release(); }
+    }
+
+    /// <summary>
+    /// 写完端口开关之后的回读确认。真机实测（2026-11-30，<c>--port-switch-poll</c>）：
+    /// SET 确实已经把状态改掉了，但紧接着的 GET 常常还回旧值 —— 设备那边晚一拍
+    /// （写 <c>0x00</c> 读回 <c>0x0f</c>、写 <c>0x0f</c> 读回 <c>0x00</c>，几秒后端口状态才跟着变，
+    /// 定时关闭第一版就因为「写完立刻读一次就判失败」误报「定时没设上」）。
+    /// 所以隔一拍再读，最多试 4 次（约 1.2 秒 + 命令往返），任一次读回目标值就算成功。
+    /// </summary>
+    private async Task<ControlResult> VerifyMaskAsync(MibleSession session, int want, CancellationToken ct)
+    {
+        uint now = 0;
+        bool matched = false;
+        for (int i = 0; i < 4 && !matched; i++)
+        {
+            if (i > 0) await Task.Delay(400, ct).ConfigureAwait(false);
+            var back = await session.SendCommandAsync(2, 16, null, 4, ct).ConfigureAwait(false);
+            if (back?.UIntValue is not uint v)
+                return ControlResult.Fail("已写入，但回读失败，实际状态未知（请点「刷新」查看）");
+            now = v;
+            matched = (int)v == want;
+        }
+
+        ApplyPortSwitch((int)now);
+        return matched
+            ? ControlResult.Success()
+            : ControlResult.Fail($"设备只接受了 0x{now:x2}（请求 0x{want:x2}）");
     }
 
     /// <summary>
@@ -160,17 +181,28 @@ internal sealed class DeviceClient : IDeviceView
             var w = await session.SendCommandAsync(2, 16, (uint)mask, 6, ct).ConfigureAwait(false);
             if (w is null) return ControlResult.Fail("写入端口开关没有收到确认（设备无响应）");
 
-            var back = await session.SendCommandAsync(2, 16, null, 4, ct).ConfigureAwait(false);
-            if (back?.UIntValue is not uint now)
-                return ControlResult.Fail("已写入，但回读失败，实际状态未知（请点「刷新」查看）");
-
-            ApplyPortSwitch((int)now);
-            if ((int)now != mask)
-                return ControlResult.Fail($"设备只接受了 0x{now:x2}（请求 0x{mask:x2}）");
-            return ControlResult.Success();
+            return await VerifyMaskAsync(session, mask, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { return ControlResult.Fail("操作被取消"); }
         catch (Exception ex) { return ControlResult.Fail("写入失败：" + Humanize(ex)); }
+        finally { _cmdLock.Release(); }
+    }
+
+    /// <summary>
+    /// 只读一个 PIID（诊断用：<c>--port-switch-poll</c> 拿它观察「写完立刻回读还是旧值」这个现象）。
+    /// 跟正常轮询共用一把命令锁，读不到就返回 null。
+    /// </summary>
+    public async Task<uint?> ReadPiidAsync(byte siid, byte piid, CancellationToken ct = default)
+    {
+        var session = _session;
+        if (session is null || !session.Authenticated) return null;
+        await _cmdLock.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var r = await session.SendCommandAsync(siid, piid, null, 4, ct).ConfigureAwait(false);
+            return r?.UIntValue;
+        }
+        catch { return null; }
         finally { _cmdLock.Release(); }
     }
 

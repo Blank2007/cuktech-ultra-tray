@@ -68,6 +68,10 @@ internal sealed class PanelWindow : WinBase
     private int _hoverTab = -1;
     private bool _hoverSpan;
     private int _hoverSwitch = -1;
+    private int _hoverPortName = -1;
+
+    /// <summary>0.6.1：控制页点接口名（C1/C3+A…）就要给这口设个定时，由 TrayApp 接过去弹小菜单。</summary>
+    public Action<int>? PortTimerRequested;
     private int _hoverMode = -1;
     private bool _pinHover;
     private int _awayTicks;
@@ -312,7 +316,7 @@ internal sealed class PanelWindow : WinBase
         float s = Scale;
         float pad = 16 * s;
 
-        Text(g, "点右边的开关，充电器立刻就断/通，不用再保存", _fFoot, Dim, pad, 112 * s, 260 * s, 18 * s);
+        Text(g, "点右边的开关即断/通；点接口名能定时关", _fFoot, Dim, pad, 112 * s, 260 * s, 18 * s);
 
         Text(g, "接口", _fHead, Faint, pad, HeadY * s, 40 * s, 18 * s);
         Text(g, "实时读数", _fHead, Faint, 54 * s, HeadY * s, 120 * s, 18 * s);
@@ -613,7 +617,9 @@ internal sealed class PanelWindow : WinBase
         FillRound(g, bar, 1.5f * s, barColor);
 
         bool mergedOwner = _snap.IsMergedOwner(index);
-        Text(g, mergedOwner ? Snapshot.MergedName : p.Name, _fName, on ? Fg : Color.FromArgb(80, 85, 94), pad, top, 40 * s, 22 * s);
+        // 鼠标压到接口名上就变绿，提示这里能点（点开是这口的定时菜单）
+        var nameColor = _hoverPortName == index ? Ok : on ? Fg : Color.FromArgb(80, 85, 94);
+        Text(g, mergedOwner ? Snapshot.MergedName : p.Name, _fName, nameColor, pad, top, 40 * s, 22 * s);
 
         string vals;
         Color valColor;
@@ -800,6 +806,18 @@ internal sealed class PanelWindow : WinBase
         return -1;
     }
 
+    /// <summary>控制页每行左边那个接口名的点击区：点它给这口设定时（0.6.1）。</summary>
+    private Rectangle PortNameRect(int i) => new(S(16), S(RowTop + i * RowStep - 3), S(40), S(28));
+
+    private int PortNameHit(int x, int y)
+    {
+        if (_tab != Tab.Control) return -1;
+        var p = new Point(x, y);
+        for (int i = 0; i < 4; i++)
+            if (PortNameRect(i).Contains(p)) return i;
+        return -1;
+    }
+
     private Rectangle SwitchRect(int i) => new(Width - S(16) - S(48), S(RowTop + i * RowStep - 3), S(48), S(28));
 
     private int SwitchHit(int x, int y)
@@ -821,7 +839,7 @@ internal sealed class PanelWindow : WinBase
         => PinButtonRect.Contains(x, y)
         || TabReadRect.Contains(x, y) || TabControlRect.Contains(x, y)
         || TabModeRect.Contains(x, y) || TabChartRect.Contains(x, y)
-        || SwitchHit(x, y) >= 0 || ModeHit(x, y) >= 0
+        || SwitchHit(x, y) >= 0 || ModeHit(x, y) >= 0 || PortNameHit(x, y) >= 0
         || (_tab == Tab.Chart && ChartSpanRect.Contains(x, y));
 
     protected override void OnLeftDown(int x, int y)
@@ -835,6 +853,9 @@ internal sealed class PanelWindow : WinBase
 
         int mode = ModeHit(x, y);
         if (mode >= 0) { _ = SetModeAsync(DeviceClient.SceneModes[mode].Value); return; }
+
+        int pn = PortNameHit(x, y);
+        if (pn >= 0) { PortTimerRequested?.Invoke(pn); return; }
 
         int sw = SwitchHit(x, y);
         if (sw >= 0) { _ = TogglePortAsync(sw); return; }
@@ -862,10 +883,13 @@ internal sealed class PanelWindow : WinBase
         _hoverSpan = spanHover;
         int swHover = SwitchHit(x, y);
         int modeHover = ModeHit(x, y);
-        if (tabHover != _hoverTab || swHover != _hoverSwitch || modeHover != _hoverMode) changed = true;
+        int pnHover = PortNameHit(x, y);
+        if (tabHover != _hoverTab || swHover != _hoverSwitch || modeHover != _hoverMode
+            || pnHover != _hoverPortName) changed = true;
         _hoverTab = tabHover;
         _hoverSwitch = swHover;
         _hoverMode = modeHover;
+        _hoverPortName = pnHover;
         if (changed) Invalidate();
 
         if (_dragging)
@@ -881,10 +905,11 @@ internal sealed class PanelWindow : WinBase
 
     protected override void OnMouseLeave()
     {
-        if (_hoverTab == -1 && _hoverSwitch == -1 && _hoverMode == -1 && !_pinHover && !_hoverSpan) return;
+        if (_hoverTab == -1 && _hoverSwitch == -1 && _hoverMode == -1 && _hoverPortName == -1 && !_pinHover && !_hoverSpan) return;
         _hoverTab = -1;
         _hoverSwitch = -1;
         _hoverMode = -1;
+        _hoverPortName = -1;
         _hoverSpan = false;
         _pinHover = false;
         Invalidate();

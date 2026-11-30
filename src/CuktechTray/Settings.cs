@@ -64,6 +64,116 @@ internal sealed class DeviceProfile
     /// <summary>界面和 tooltip 上显示的名字。</summary>
     [JsonIgnore]
     public string DisplayName => string.IsNullOrWhiteSpace(Name) ? AutoName : Name.Trim();
+
+    /// <summary>
+    /// 这台设备上由**本机**计时的定时关闭（0.6.1）。
+    /// 注意：单口那种「N 分钟后断电」是写给充电器自己执行的（PIID 9~12），不进这里 ——
+    /// 充电器自己记着，关掉电脑也照断，没必要在本地重复记一份。
+    /// 存在这里的只有「到点了得由这台电脑去关」的那些：关全部口、按钟点关、每天关。
+    /// </summary>
+    public List<TimerRule> Timers { get; set; } = new();
+}
+
+/// <summary>
+/// 一条「到点关掉输出」的定时（0.6.1）。由 <c>TimerService</c> 每秒比一次时间。
+///
+/// 为什么不用设备端的倒计时：设备只认「多少分钟后关这一口」（PIID 9~12，最长 1440 分钟），
+/// 「今天 23:30 关全部口」和「每天 22:00 关」这两种它表达不了，只能本机守着。
+/// 代价是电脑关着不生效 —— 这一点在界面文案里如实写了。
+/// </summary>
+internal sealed class TimerRule
+{
+    /// <summary>"after" = 从现在算 N 分钟后；"clock" = 到某个钟点（可以每天重复）。</summary>
+    public string Kind { get; set; } = "after";
+
+    /// <summary>Kind=after 时的分钟数（15/30/60/120/240，也接受任意 1..1440）。</summary>
+    public int Minutes { get; set; } = 30;
+
+    /// <summary>Kind=clock 时的钟点，"22:30"（本地时间，24 小时制）。</summary>
+    public string AtLocal { get; set; } = "22:00";
+
+    /// <summary>Kind=clock 且为 true：每天这个点都关一次；false：只关一次。</summary>
+    public bool Daily { get; set; }
+
+    /// <summary>-1 = 关全部口；0..3 = 只关 C1 / C2 / C3 / A。</summary>
+    public int Port { get; set; } = -1;
+
+    /// <summary>建这条规则的时刻（Unix 秒）。Kind=after 用它 + Minutes 算触发时刻。</summary>
+    public long CreatedUnix { get; set; }
+
+    /// <summary>
+    /// 最近一次真正执行的时刻（Unix 秒，0 = 从没执行过）。只有「每天重复」的规则需要它：
+    /// 到点后有 2 小时的补执行宽限窗，同一天里不能因为还在窗内就重复关。
+    /// </summary>
+    public long LastFireUnix { get; set; }
+
+    /// <summary>界面上的说法，例如「30 分钟后」「今天 22:30」「每天 07:00」。</summary>
+    [JsonIgnore]
+    public string WhenLabel
+    {
+        get
+        {
+            if (Kind == "after") return Minutes + " 分钟后";
+            return (Daily ? "每天 " : "") + (AtLocal.Length > 0 ? AtLocal : "?");
+        }
+    }
+
+    /// <summary>界面上的说法，例如「关全部口」「只关 C1」。</summary>
+    [JsonIgnore]
+    public string WhatLabel => Port < 0 || Port > 3 ? "关全部口" : "只关 " + Snapshot.PortNames[Port];
+
+    /// <summary>下一次该响的时刻（本地时间）。null = 这条已经作废，调用方直接删掉。</summary>
+    public DateTime? Due(DateTime now)
+    {
+        if (Kind == "after")
+        {
+            var fire = DateTimeOffset.FromUnixTimeSeconds(CreatedUnix).LocalDateTime.AddMinutes(Minutes);
+            // 超过 2 小时还没轮到（电脑睡了 / 程序没开）就当过期，别在半夜突然断电
+            return fire >= now.AddHours(-2) ? fire : (DateTime?)null;
+        }
+
+        if (!TryParseClock(AtLocal, out int hh, out int mm)) return null;
+        var today = now.Date.AddHours(hh).AddMinutes(mm);
+
+        if (Daily)
+        {
+            if (today >= now) return today;
+            // 到点后 2 小时内还算今天这一班（睡一觉醒来补执行），过了就等明天
+            return now - today <= TimeSpan.FromHours(2) ? today : today.AddDays(1);
+        }
+
+        // 一次性的钟点：锚在「建这条规则的那一刻」，只认它第一次落到的那个钟点。
+        // 用建立时刻起算而不是用 now 起算，是为了让「电脑睡过了这一个」能真的作废 ——
+        // 否则每次都会算出「今天的 22:30」，睡到第二天凌晨还会被当成「今晚 22:30」再等一圈，
+        // 半夜突然断电。没记建立时刻（老配置）就只能退回按 now 算的宽松语义。
+        DateTime at;
+        if (CreatedUnix > 0)
+        {
+            var created = DateTimeOffset.FromUnixTimeSeconds(CreatedUnix).LocalDateTime;
+            at = created.Date.AddHours(hh).AddMinutes(mm);
+            if (at <= created) at = at.AddDays(1);
+        }
+        else
+        {
+            at = today >= now || now - today <= TimeSpan.FromHours(2) ? today : today.AddDays(1);
+        }
+
+        return at >= now.AddHours(-2) ? at : (DateTime?)null;
+    }
+
+    /// <summary>到期后是否保留（每天重复的留着，其余执行完删掉）。</summary>
+    [JsonIgnore]
+    public bool Repeats => Kind == "clock" && Daily;
+
+    private static bool TryParseClock(string? text, out int hh, out int mm)
+    {
+        hh = 0; mm = 0;
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        var parts = text.Trim().Split(':');
+        if (parts.Length != 2) return false;
+        return int.TryParse(parts[0], out hh) && int.TryParse(parts[1], out mm)
+               && hh is >= 0 and <= 23 && mm is >= 0 and <= 59;
+    }
 }
 
 /// <summary>托盘程序的本地配置：设备 MAC + 12 字节登录 token（从工具链导出的 result.json 自动导入）。</summary>

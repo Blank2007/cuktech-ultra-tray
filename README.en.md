@@ -260,6 +260,33 @@ Tray menu -> "Per-port capture". Pick C1 / C2 / C3 / A, press "Start capture", i
   `cuktech-capture-C1-20261127-214012.csv`, UTF-8 with BOM, ready to open in Excel.
   Capture itself writes nothing — a file only appears when you press that button
 
+### Scheduled shutdown
+
+Tray menu -> "Scheduled shutdown". Let the charger cut power by itself instead of waiting around to unplug.
+
+![Scheduled shutdown: pick the device, the port, a duration or a clock time](docs/shot-timer.png)
+
+Two paths; the only difference is who acts when the moment comes:
+
+| How you set it | Who does it | Works with the PC off? |
+|---|---|---|
+| One port, N minutes from now (15 / 30 / 60 / 120 min) | **The charger itself** (on-device countdown, PIID 9-12) | **Yes** |
+| A clock time (today 22:30, or every day 23:00), or all ports | This PC (the tray program sends the command) | The PC must be on and the program running |
+
+* Three ways in: tray menu -> "Scheduled shutdown" (30 min / 1 hour / 2 hours / Custom... / cancel a rule);
+  **click a port name on the panel's control page** (C1 / C3+A ...) for that port's little menu; "Custom..." opens a
+  window where you pick the device, the port, a duration or a clock time, and whether it repeats daily
+* "All ports" flips the four switches off together (`port_switch=0x00`) — it is not a power cut; turn them back on
+  with the switches on the control page
+* Oversleeping is handled: if the PC was asleep past the moment, it runs once within **2 hours** of waking and logs it;
+  beyond 2 hours a one-shot rule is dropped instead of firing the next day out of nowhere
+* Not being connected at that moment is not a failure: the rule waits and retries every second for up to **5 minutes**,
+  then gives up and shows a balloon saying it did not run
+* It only ever turns things off; nothing turns a port back on by itself
+* The on-device countdown was verified on real hardware: after writing "1 minute" the read-back counts down to 0 and the
+  charger cuts that port itself, with no Bluetooth connection needed at the moment it fires
+* The "turn off after" row in "Device settings" uses the same PIID — both places change the same thing
+
 ### About
 
 ![About: version, project page and credits; only the update check goes online](docs/shot-about.png)
