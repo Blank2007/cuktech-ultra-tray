@@ -347,10 +347,11 @@ With two or more (up to four), each charger gets a panel of its own, titled with
 * The program has no main window; it just lives in the tray. On startup it pops the panel once in the bottom right corner (numbers start flowing after about 4 s of authentication) and tucks it away if nobody touches it for 12 s
 * **Left-click** the tray icon: show / hide the panel; **right-click** it: the menu
 * Double-clicking the exe while the program is already running does not start a second process — it brings up the panel instead
-* The full context menu: Show power panel / Show control page / Device settings / Per-port capture / Charge mode / Pin panel to desktop / Always on top /
-  Show power on taskbar / Taskbar digits (position and size) / Chart span / Reset taskbar digits position / Reset panel position (back to the bottom-right corner) /
-  Reconnect / Start with Windows / Re-pair device / Check for updates / About / Open log / Settings file / Install on this PC (Uninstall from this PC) / Quit
-  Start with Windows / Open log / Settings file / Exit
+* The full context menu: Show power panel / Show control page / Devices (N) / Device settings / Per-port capture / Scheduled shutdown /
+  Charge mode / Pin panel to desktop / Always on top / Taskbar digits (position and size) / Chart span /
+  Reset this panel's position (back to the bottom-right corner) / Reset every panel position /
+  Reconnect / Start with Windows / Install on this PC (Uninstall from this PC) / Re-pair device / Check for updates / About /
+  Open log / Settings file / Quit
 * In that menu, "Pin panel to desktop", "Always on top" and "Start with Windows" each show **a check in front while they are on** — no clicking in to guess
 * "Pin panel to desktop" only stops the panel **auto-hiding**; switching to another app still pushes it behind. Tick "Always on top" when you want it to stay visible
 * The panel position lives in `PanelX` / `PanelY`; if it ever ends up off-screen (monitor swapped, scaling changed) the next start pulls it back into the monitor, and the menu has "Reset panel position" as a manual way out
