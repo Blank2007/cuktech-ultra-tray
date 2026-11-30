@@ -4,6 +4,53 @@ This project first ran on just one of my own machines and was later put on GitHu
 what follows is organized by "what was done" rather than by release; the version numbers just
 kept climbing so they line up with the file versions inside the installers.
 
+## macOS 0.2.0 — 2026-11-30
+
+The mac build catches up with Windows 0.6.1's scheduled shutdown. It used to have only the **on-device countdown**
+(15/30/60/120 minutes per port in the settings window, PIID 9-12, executed by the charger); the **local scheduler** half
+was missing: clock times, daily repeats and "all ports". Now both halves are there.
+
+- **Rule model** (new `mac/Sources/CuktechCore/TimerRule.swift`, pure logic, testable with `swift test` on Linux)
+  - `TimerRule`: `id / deviceMac (empty = whatever is connected) / port (1-4, nil = all ports) / kind (.once / .daily) /
+    hour / minute / createdAt / lastFiredAt / enabled`
+  - `nextDue`: a one-shot rule is anchored on "the clock time on the day of `createdAt`" (deriving it from `now`
+    would make a one-shot rule never come due); a moment missed by up to 2 hours is returned so the caller can catch
+    up, beyond that it returns `nil`. Daily rules return today's clock time unless they already ran today, and just
+    after midnight they also check whether yesterday's run is still inside the grace window (waking at 00:30 still
+    catches up on 23:00)
+  - `shouldFire`: waking up to 60 s early still counts (tick jitter), late by up to 2 hours fires, and a
+    `lastFiredAt` not older than this due time means it already ran
+  - Hand-written `init(from:)`: every field is `(try? decodeIfPresent(...)) ?? default`, an out-of-range `port`
+    degrades to "all ports", so one bad rule cannot take down the whole `config.json`
+- **Scheduler** (new `mac/Sources/CuktechTray/TimerService.swift`): wall-clock `rearm` aiming at the nearest
+  `nextDue`, sleeping at most 30 s and at least 0.5 s; `didWake()` recomputes immediately, so sleeping through a
+  moment is handled by catch-up rather than by a stopped timer
+- **Firing**: one port -> `setPortSwitch(port: n-1, enabled: false)` (through the existing
+  `withTransactionLock(urgent: true)`); all ports -> write `0x00`. **After writing it reads back with a 0.7 s beat, up
+  to 4 tries** (Windows measured that the GET right after a SET often returns the old value, lagging 1.2-2.4 s);
+  succeeding on any matching read, otherwise retrying the next second. On success `lastFiredAt` records the moment it
+  was due (not `now`, daily rules rely on it), and one-shot rules are removed and saved
+- **Not connected**: the rule goes to a `pending` queue that retries every second for up to 5 minutes, then writes
+  `lastProblem` (the menu status line says "22:30 did not run: waited 5 minutes without a connection")
+- **Three ways in**:
+  - Menu bar -> "Scheduled shutdown" (after "Device settings..."): lists each rule's `title` ("10 Ultra - C1 - 22:30
+    (today)", "... - all ports - every day 23:00"), click one to cancel it; a status line on top, "Custom..." and
+    "Cancel all" at the end
+  - "Custom..." opens `TimerWindow` (new, 436 lines): pick a port C1-C4 / all ports; "N minutes from now"
+    (15/30/60/120) writes the on-device countdown and says plainly "the charger executes it, it works with the Mac off";
+    "clock time" plus once/daily stores a local rule
+  - **Clicking a port name on the panel's control page** (`PanelView.swift`) opens the same 15/30/60/120 plus
+    "cancel countdown" plus "set a clock time..." menu
+- **Config compatibility**: `AppSettings` gains `timerRules`; old configs without the key still decode
+- **Tests**: `TimerRuleTests` (8 cases) added to `mac/Tests/CuktechCoreTests/SmokeTests.swift`: daily rollover,
+  one-shot expiry, the 2-hour grace boundary, daily rules not firing twice
+- Known limits (stated honestly): no system notification when a rule fires (log plus menu line only); rules cannot be
+  edited, only deleted and re-created; `deviceMac` matches the current device only; the clock-time path needs the Mac
+  awake, the app running and Bluetooth connected
+- CI: run 46445466181 all green - `build (universal)` compiled all three targets, `core tests (linux)` passed
+  `TimerRuleTests`
+- Version 0.1.9 -> **0.2.0**
+
 ## 0.6.1 — 2026-11-30
 
 Scheduled shutdown: let the charger cut power on its own instead of waiting around to unplug.
