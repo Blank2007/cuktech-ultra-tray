@@ -31,6 +31,14 @@ final class TrayController: NSObject {
     /// 之前把 menu 挂死在 statusItem 上，结果左键点出来的是菜单，面板反而要再点一次）。
     private let statusMenu = NSMenu()
 
+    // MARK: - 定时关闭（0.2.0）
+
+    /// 钟点到点关端口那一套调度。设备端那条倒计时（PIID 9~12）不归它管 ——
+    /// 那是写进充电器的，电脑关了也照样执行。
+    private let timers: TimerService
+    /// 右键菜单里的「定时关闭」子菜单。
+    private var timerItem: NSMenuItem!
+
     // MARK: - 更新检查
 
     /// 右键菜单里的「检查更新…」与「启动时自动检查更新」。
@@ -44,6 +52,7 @@ final class TrayController: NSObject {
         self.settings = settings
         self.log = LogFile()
         self.statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        self.timers = TimerService(rules: settings.timerRules)
         super.init()
         buildMenu()
         wireStatusItemButton()
@@ -54,6 +63,7 @@ final class TrayController: NSObject {
         // 玻璃质感同理：面板还没造出来时只记住开关，等 makePopover 时按当前值装配。
         panel.setGlassEnabled(settings.glassPanel)
         SettingsController.shared.onLog = { [weak self] line in self?.log.write(line) }
+        wireTimers()
         applyStatusItemLength()
         updateTitle(force: true)
     }
@@ -63,6 +73,9 @@ final class TrayController: NSObject {
     func start() {
         log.write("[tray] 启动 version=\(BuildInfo.version) config=\(AppSettings.fileURL.path)")
         bootSession()
+        // 定时调度：先把设备 MAC 告诉它，再让第一拍算起来（启动瞬间可能已经过了某个钟点）。
+        timers.deviceMac = settings.mac
+        timers.start()
 
         // 合盖/睡眠回来后，BLE 连接基本已经废了（GATT 句柄失效、peripheral 还在
         // "connected" 状态但读写全超时），macOS 自己不会帮我们重连。
@@ -101,6 +114,7 @@ final class TrayController: NSObject {
             self, name: NSWorkspace.didWakeNotification, object: nil)
         ticker?.cancel()
         ticker = nil
+        timers.stop()
         if let s = session {
             Task { await s.stop() }
         }
@@ -114,6 +128,8 @@ final class TrayController: NSObject {
             log.write("[tray] 还没配对：\(AppSettings.fileURL.path) 里缺 mac 或 token")
             statusLineItem.title = "还没配对，右键「重新配对…」走一遍向导"
             SettingsController.shared.attach(session: nil)
+            TimerController.shared.attach(session: nil)
+            timers.attach(session: nil)
             return
         }
         // 上次认出来的设备 identifier：带上它，重连时可跳过扫描直接接管
@@ -122,6 +138,8 @@ final class TrayController: NSObject {
         let s = DeviceSession(mac: mac, token: token, knownPeripheral: known)
         session = s
         SettingsController.shared.attach(session: s)
+        TimerController.shared.attach(session: s)
+        timers.attach(session: s)
         let poll = settings.pollInterval
         let logger = log
         Task {
@@ -155,6 +173,9 @@ final class TrayController: NSObject {
         panel.model.record(snap)
         panel.model.snapshot = snap
         SettingsController.shared.setConnected(snap.connected)
+        TimerController.shared.setConnected(snap.connected)
+        // 刚连上时到点没执行的那几条要立刻补上，所以这里不只是记个状态。
+        timers.setConnected(snap.connected)
     }
 
     // MARK: - 菜单栏标题
@@ -271,6 +292,14 @@ final class TrayController: NSObject {
 
         menu.addItem(item("显示功率面板", #selector(showPanel)))
         menu.addItem(item("设备设置…", #selector(showSettings)))
+
+        // 「定时关闭」子菜单（0.2.0）：进行中的规则一行一条，点一下取消。
+        timerItem = NSMenuItem(title: "定时关闭", action: nil, keyEquivalent: "")
+        timerItem.submenu = NSMenu()
+        timerItem.isEnabled = true
+        menu.addItem(timerItem)
+        refreshTimerMenu()
+
         menu.addItem(item("重新连接", #selector(reconnect)))
         menu.addItem(item("重新配对…", #selector(runWizard)))
         menu.addItem(.separator())
@@ -355,6 +384,144 @@ final class TrayController: NSObject {
         Task { await s.reconnectNow() }
     }
 
+    // MARK: - 定时关闭
+
+    /// 服务 ↔ 菜单 ↔ 配置的接线（0.2.0）。
+    private func wireTimers() {
+        timers.onLog = { [weak self] line in self?.log.write(line) }
+        timers.onRulesChanged = { [weak self] rules in
+            guard let self else { return }
+            self.settings.timerRules = rules
+            do {
+                try self.settings.save()
+            } catch {
+                self.log.write("[timer] 保存定时规则失败：\(error)")
+            }
+        }
+        timers.onChanged = { [weak self] in self?.refreshTimerMenu() }
+        // 定时窗口要能看到「连没连上」，也要能把新建的规则交给服务。
+        TimerController.shared.attach(service: timers)
+        TimerController.shared.onLog = { [weak self] line in self?.log.write(line) }
+    }
+
+    /// 重建「定时关闭」子菜单：进行中的规则一行一条，点一下取消。
+    private func refreshTimerMenu() {
+        guard let timerItem = timerItem, let submenu = timerItem.submenu else { return }
+        submenu.removeAllItems()
+        submenu.autoenablesItems = false
+
+        let now = Date()
+        if timers.rules.isEmpty {
+            let empty = NSMenuItem(title: "还没有定时", action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+            submenu.addItem(empty)
+        } else {
+            for rule in timers.rules {
+                let mi = item(rule.title(deviceName: TimerText.deviceName, now: now),
+                              #selector(cancelTimer(_:)))
+                mi.representedObject = rule.id.uuidString
+                mi.toolTip = "点一下取消这条定时"
+                submenu.addItem(mi)
+            }
+            if let status = timers.statusText(now: now) {
+                submenu.addItem(.separator())
+                let line = NSMenuItem(title: status, action: nil, keyEquivalent: "")
+                line.isEnabled = false
+                submenu.addItem(line)
+            }
+            submenu.addItem(.separator())
+            submenu.addItem(item("取消全部定时", #selector(cancelAllTimers)))
+        }
+        submenu.addItem(.separator())
+        submenu.addItem(item("自定义…", #selector(showTimerWindow)))
+    }
+
+    @objc private func cancelTimer(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let id = UUID(uuidString: raw) else { return }
+        timers.remove(id: id)
+    }
+
+    @objc private func cancelAllTimers() {
+        timers.removeAll()
+    }
+
+    @objc private func showTimerWindow() {
+        panel.close()
+        TimerController.shared.show()
+    }
+
+    /// 面板控制页点接口名弹出来的菜单（0.2.0）。
+    /// 上面半截是充电器自己执行的倒计时（写进设备，电脑睡了也照断）；
+    /// 下面「定到某个钟点…」走本机定时，需要电脑醒着。
+    private func popUpPortTimerMenu(_ zeroBased: Int) {
+        let port = zeroBased + 1
+        let name = PortData.portName(port)
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        menu.appearance = NSAppearance(named: .darkAqua)
+
+        let header = NSMenuItem(title: "\(name) · 到点自动断开", action: nil, keyEquivalent: "")
+        header.isEnabled = false
+        menu.addItem(header)
+        menu.addItem(.separator())
+
+        let target = PortTimerTarget { [weak self] minutes in
+            self?.performPortTimer(minutes, zeroBased: zeroBased)
+        }
+        let connected = panel.model.snapshot.connected
+        for minutes in TimerText.countdownOptions {
+            let mi = NSMenuItem(title: "\(minutes) 分钟后断开（充电器执行）",
+                                action: #selector(PortTimerTarget.pick(_:)),
+                                keyEquivalent: "")
+            mi.target = target
+            mi.representedObject = minutes
+            mi.isEnabled = connected
+            menu.addItem(mi)
+        }
+        let cancel = NSMenuItem(title: "取消倒计时",
+                                action: #selector(PortTimerTarget.pick(_:)),
+                                keyEquivalent: "")
+        cancel.target = target
+        cancel.representedObject = 0
+        cancel.isEnabled = connected
+        menu.addItem(cancel)
+
+        menu.addItem(.separator())
+        let clock = NSMenuItem(title: "定到某个钟点…",
+                               action: #selector(PortTimerTarget.pick(_:)),
+                               keyEquivalent: "")
+        clock.target = target
+        clock.toolTip = "由这台 Mac 在到点时关掉，电脑休眠时不执行"
+        menu.addItem(clock)
+
+        let p = NSEvent.mouseLocation
+        menu.popUp(positioning: nil, at: NSPoint(x: p.x - 6, y: p.y - 6), in: nil)
+    }
+
+    private func performPortTimer(_ minutes: Int?, zeroBased: Int) {
+        guard let minutes = minutes else {
+            panel.close()
+            // 菜单还在跟踪循环里，这会儿直接开新窗口会被吞掉；先让这一轮事件走完。
+            DispatchQueue.main.async {
+                TimerController.shared.show(preselectPort: zeroBased + 1)
+            }
+            return
+        }
+        guard let s = session else {
+            log.write("[timer] 想给 \(PortData.portName(zeroBased + 1)) 设倒计时，但会话还没建好")
+            return
+        }
+        let port = zeroBased + 1
+        Task { @MainActor [weak self] in
+            do {
+                try await s.setCountdown(port: port, minutes: minutes)
+                self?.log.write("[timer] \(PortData.portName(port)) 倒计时 -> \(minutes) 分钟（0 为取消）")
+            } catch {
+                self?.log.write("[timer] \(PortData.portName(port)) 倒计时写入失败：\(error)")
+            }
+        }
+    }
+
     @objc private func toggleWatts() {
         settings.showWattsInMenuBar.toggle()
         wattsItem.state = settings.showWattsInMenuBar ? .on : .off
@@ -397,6 +564,8 @@ final class TrayController: NSObject {
     /// 系统唤醒（合盖、睡眠、显示器断开）后重连一次。
     /// 60 秒内只做一次：屏幕反复亮灭会连着来好几条通知，不然就成重连风暴了。
     @objc private func didWake() {
+        // 睡眠时 Timer 不走，醒来先补算一次到点（错过 2 小时以内的一次性规则会补执行）。
+        timers.didWake()
         if let last = lastWakeReconnect, Date().timeIntervalSince(last) < 60 { return }
         lastWakeReconnect = Date()
         guard let s = session else { return }
@@ -620,6 +789,9 @@ final class TrayController: NSObject {
             }
         }
 
+        // 控制页点接口名：弹出「这一路到点自动断开」（设备端倒计时 + 钟点）。
+        panel.model.onTimerMenu = { [weak self] index in self?.popUpPortTimerMenu(index) }
+
         panel.model.onStartCapture = { [weak self] port in self?.startCapture(port) }
         panel.model.onStopCapture = { [weak self] in
             guard let s = self?.session else { return }
@@ -698,6 +870,20 @@ final class TrayController: NSObject {
             }
             self.panel.model.busy = false
         }
+    }
+}
+
+/// 面板那条「到点断开」弹出菜单的 target：representedObject 是分钟数，
+/// 没有值表示点了「定到某个钟点…」（交给定时窗口去选时间）。
+final class PortTimerTarget: NSObject {
+    private let handler: (Int?) -> Void
+
+    init(_ handler: @escaping (Int?) -> Void) {
+        self.handler = handler
+    }
+
+    @objc func pick(_ sender: NSMenuItem) {
+        handler(sender.representedObject as? Int)
     }
 }
 #endif

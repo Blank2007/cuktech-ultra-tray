@@ -72,6 +72,8 @@ final class PanelModel: ObservableObject {
     var onStopCapture: (() -> Void)?
     /// 曲线页换了时长。TrayController 负责写进 config.json。
     var onChartSecondsChanged: ((Int) -> Void)?
+    /// 控制页点了接口名（0~3）：弹出「这一路到点自动断开」的菜单（0.2.0）。
+    var onTimerMenu: ((Int) -> Void)?
 
     /// 内存里的功率历史（不写盘）。曲线页读它。
     /// 不是 @Published：曲线跟着 snapshot 每 400ms 一起重画，多一个发布属性只会让
@@ -355,7 +357,7 @@ struct PanelView: View {
 
     private var controlPage: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("点右边的开关，充电器立刻就断/通，不用再保存")
+            Text("点右边的开关立刻断/通；点接口名可以定个到点自动断开")
                 .font(.system(size: 10))
                 .foregroundColor(Theme.dim)
                 .lineLimit(1)
@@ -381,9 +383,17 @@ struct PanelView: View {
                 .fill(Theme.color(bar))
                 .frame(width: 3, height: 26)
 
-            Text(snap.rowName(slot))
-                .font(.system(size: 11))
-                .foregroundColor(Theme.dim)
+            // 0.2.0 起接口名可点：悬停变绿，点一下弹「这一路到点自动断开」。
+            // 开关只管通/断，定时得另找地方 —— 这里是最顺手的一处。
+            Button(action: { model.onTimerMenu?(slot.zeroBasedIndex) }) {
+                Text(snap.rowName(slot))
+                    .font(.system(size: 11))
+                    .foregroundColor(Theme.dim)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!snap.connected)
+            .help("点这里给这一路定个到点断电")
 
             Spacer(minLength: 0)
 

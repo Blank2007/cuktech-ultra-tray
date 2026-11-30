@@ -290,6 +290,66 @@ public actor DeviceSession {
         }
     }
 
+    /// 一次性把某一路（`port` 0~3）或全部口（`port == nil`）设成通/断。
+    ///
+    /// 和 `setPortEnabled` 的区别只有两处：
+    /// 1. 支持「全部口」—— 那时直接写 0x0F / 0x00，不去读基线（读也没意义，结果会被覆盖）；
+    /// 2. 回读改成**隔一拍重试 4 次**。设备写完端口开关后紧接着 GET 常回旧值，
+    ///    实测滞后 1.2~2.4 秒（Windows 0.6.1 的 开发日志.md「到点自己断电」那一节），
+    ///    只读一次就把「写入成功、设备还没刷新」误判成失败。
+    public func setPortSwitch(port: Int?, enabled: Bool) async throws {
+        if let port = port, !(port >= 0 && port < 4) { throw MibleError.auth("端口序号只能是 0~3") }
+
+        urgentControlCount += 1
+        defer { urgentControlCount -= 1 }
+
+        try await withTransactionLock(urgent: true) {
+            guard let s = mible, s.authenticated else { throw MibleError.notAuthenticated }
+
+            var target: UInt32
+            if let port = port {
+                // 先读基线：读失败绝不能按 0 兜底，否则会把其它口一起关掉
+                guard let curMsg = try await s.sendCommand(siid: 2, piid: 16, timeout: 4),
+                      let cur = curMsg.uintValue else {
+                    throw MibleError.timeout("读取端口开关失败（设备无响应），为了不误关其它口，本次没有写入")
+                }
+                let bit = UInt32(1) << UInt32(port)
+                target = enabled ? (cur | bit) : (cur & ~bit)
+            } else {
+                target = enabled ? 0x0F : 0x00
+            }
+
+            guard try await s.sendCommand(siid: 2, piid: 16, value: target, timeout: 6) != nil else {
+                throw MibleError.timeout("写入端口开关没有收到确认")
+            }
+
+            var got: UInt32?
+            for attempt in 1...4 {
+                try? await Task.sleep(nanoseconds: 700_000_000)
+                let back = try await s.sendCommand(siid: 2, piid: 16, timeout: 4)?.uintValue
+                got = back
+                if back == target { break }
+                log("[switch] 第 \(attempt) 次回读还是 0x\(hex2(back))（刚写的是 0x\(hex2(target))），等一拍再读")
+            }
+            guard let back = got else {
+                throw MibleError.timeout("已写入，但回读失败，实际状态未知")
+            }
+            snapshot.portSwitch = Int(back & 0x0F)
+            for i in 0..<snapshot.ports.count {
+                snapshot.ports[i].enabled = (snapshot.portSwitch & (1 << i)) != 0
+            }
+            onSnapshot?(snapshot)
+            if back != target {
+                throw MibleError.auth(String(format: "设备只接受了 0x%02X（请求 0x%02X），可能这一路不支持", back, target))
+            }
+        }
+    }
+
+    private func hex2(_ v: UInt32?) -> String {
+        guard let v = v else { return "--" }
+        return String(format: "%02X", v & 0xFF)
+    }
+
     /// 切换充电模式（SIID=2 PIID=5，取值 1~4）。
     public func setSceneMode(_ mode: Int) async throws {
         guard mode >= 1 && mode <= 4 else { throw MibleError.auth("充电模式只有 1~4") }

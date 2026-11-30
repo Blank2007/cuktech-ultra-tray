@@ -33,6 +33,10 @@ public struct AppSettings: Codable, Sendable {
     /// 曲线页看多久（秒）：60 / 300 / 900 / 1800。点曲线页右上角胶囊循环切换。
     /// 老配置没有这个键，按 60 算（和 Windows 版 Settings.ChartSeconds 的默认值一致）。
     public var chartSeconds: Int = 60
+    /// 本机定时关闭的规则（0.2.0 新增）。到点由 `TimerService` 写端口开关；
+    /// 设备端那条倒计时（PIID 9~12）存在充电器里，不进这个字段。
+    /// 老配置没有这个键，按空列表算。
+    public var timerRules: [TimerRule] = []
 
     public init() {}
 
@@ -41,6 +45,7 @@ public struct AppSettings: Codable, Sendable {
         case peripheralId, alwaysOnTop
         case fixedMenuBarWidth, glassPanel, checkUpdatesOnStart
         case chartSeconds
+        case timerRules
     }
 
     /// 手写解码：缺字段一律回落到默认值，别让新增字段把老用户的 config.json 判成坏文件。
@@ -59,6 +64,13 @@ public struct AppSettings: Codable, Sendable {
         checkUpdatesOnStart = try c.decodeIfPresent(Bool.self, forKey: .checkUpdatesOnStart) ?? true
         let chart = try c.decodeIfPresent(Int.self, forKey: .chartSeconds) ?? 60
         chartSeconds = (chart >= 10 && chart <= 1800) ? chart : 60
+        // 规则数组单独包一层 do/catch：某一条坏数据只丢掉这些规则，
+        // 绝不能把整份配置判成坏文件 —— 那样退回默认值后一存盘就把 mac/token 冲掉了。
+        do {
+            timerRules = try c.decodeIfPresent([TimerRule].self, forKey: .timerRules) ?? []
+        } catch {
+            timerRules = []
+        }
     }
 
     public static var directory: URL {
