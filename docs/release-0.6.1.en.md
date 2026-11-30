@@ -68,7 +68,7 @@ one read matches); both per-port and all-port switching go through it.
 | File | Size | What it is |
 | --- | --- | --- |
 | `CuktechTray-0.6.1-win.exe` | **11.0 MB** (11,565,056 bytes) | Windows: portable build + installer in one |
-| `CuktechTray-0.1.9-mac.zip` | see checksums | macOS: the 0.1.9 .app (CI repacks the zip for every tag, so the hash differs from the 0.6.0 one) |
+| `CuktechTray-0.1.9-mac.zip` | **1.7 MB** (1,716,742 bytes) | macOS: the 0.1.9 .app (CI repacks the zip for every tag, so the hash differs from the 0.6.0 one) |
 
 ## Checksums
 
@@ -77,6 +77,10 @@ file   CuktechTray-0.6.1-win.exe  (called CuktechTray.exe by the local build, sa
 size   11,565,056 bytes
 ver    0.6.1.0
 SHA256 90CFA2ED62BCC2555FED5B815B520313D6E28800BE43D3F9DE358568866417EA
+
+file   CuktechTray-0.1.9-mac.zip    (unpacks to CuktechTray.app; same code as the 0.6.0 one, CI just repacked it)
+size   1,716,742 bytes
+SHA256 0A962BA0FE08B564FC6BC5887CFC92534DA1B09A3BFE78DD535DA00AC599C498
 ```
 
 ## Requirements

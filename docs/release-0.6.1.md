@@ -59,7 +59,7 @@
 | 文件 | 大小 | 说明 |
 | --- | --- | --- |
 | `CuktechTray-0.6.1-win.exe` | **11.0 MB**（11,565,056 字节） | Windows：绿色版 + 安装器二合一 |
-| `CuktechTray-0.1.9-mac.zip` | 见下方校验 | macOS：0.1.9 的 .app（CI 每个 tag 都重新打一次 zip，所以哈希和 0.6.0 那版不同） |
+| `CuktechTray-0.1.9-mac.zip` | **1.7 MB**（1,716,742 字节） | macOS：0.1.9 的 .app（CI 每个 tag 都重新打一次 zip，所以哈希和 0.6.0 那版不同） |
 
 ## 校验
 
@@ -68,6 +68,10 @@
 大小   11,565,056 字节
 版本   0.6.1.0
 SHA256 90CFA2ED62BCC2555FED5B815B520313D6E28800BE43D3F9DE358568866417EA
+
+文件   CuktechTray-0.1.9-mac.zip    （解出来是 CuktechTray.app，代码与 0.6.0 那版相同，只是 CI 重新打了包）
+大小   1,716,742 字节
+SHA256 0A962BA0FE08B564FC6BC5887CFC92534DA1B09A3BFE78DD535DA00AC599C498
 ```
 
 ## 系统要求
