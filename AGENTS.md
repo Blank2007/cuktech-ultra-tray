@@ -146,6 +146,13 @@ WinForms 壳当作 0.3.3 的归档，不再跟进（共性代码除外）。
    会跑 `release-asset` job（`bash mac/scripts/package.sh dist` → `gh release upload <tag> dist/CuktechTray-*-mac.zip --clobber`），
    所以 tag 要跟 Windows 一起推、版本号保持一致。CI 排队久的话，本地也能跑同样的 `package.sh` 手动传。
 
+10. **beta 转正式版要额外显式挪 Latest**（2026-12-01 踩过）：用 API 建 Release 时以 `prerelease: true` 建的，
+    之后只 PATCH `{"prerelease": false}` 只改那个角标，**不会**把仓库的「Latest / 最新发行版」挪过来
+    —— GitHub 的 Latest 是粘性标记，`/releases/latest` 仍然返回上一个正式版（当时 v0.6.1 转正后 Latest 还是 v0.5.10）。
+    而 Windows 的「检查更新」读的正是它（`src/CuktechTray/UpdateCheck.cs:15`），用户会一直被告知「已是最新」。
+    所以转正式版必须再 `PATCH /repos/Blank2007/cuktech-ultra-tray/releases/<id>`，body `{"make_latest": "true"}`，
+    然后 `GET /releases/latest` 核对 `tag_name` 已变成新版本，再用 `curl -I .../releases/latest` 看 302 落到新 tag。
+
 不要做的事：
 
 * **Windows 那份不传 zip 包、不传 `SHA256SUMS.txt`**，正文里也不要列这些不存在的文件。用户的判断是「没必要」：
