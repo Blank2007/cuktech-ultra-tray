@@ -9,12 +9,14 @@ namespace CuktechTrayLinux;
 internal static class Ui
 {
     public static readonly FontFamily Font = new("Noto Sans CJK SC, Noto Sans CJK JP, sans-serif");
-    public static readonly Color Bg = Color.FromRgb(28, 32, 38);
-    public static readonly Color Card = Color.FromRgb(40, 45, 54);
-    public static readonly Color Line = Color.FromRgb(58, 64, 74);
-    public static readonly Color Fg = Color.FromRgb(232, 234, 237);
-    public static readonly Color Dim = Color.FromRgb(154, 160, 166);
-    public static readonly Color Faint = Color.FromRgb(118, 125, 135);
+    public static readonly Color Bg = Color.FromRgb(22, 25, 30);
+    public static readonly Color Card = Color.FromRgb(32, 37, 45);
+    public static readonly Color Track = Color.FromRgb(16, 19, 23);
+    public static readonly Color Line = Color.FromRgb(48, 55, 64);
+    public static readonly Color Fg = Color.FromRgb(236, 238, 241);
+    public static readonly Color Dim = Color.FromRgb(176, 184, 194);
+    public static readonly Color Faint = Color.FromRgb(154, 163, 175);
+    public static readonly Color Muted = Color.FromRgb(164, 173, 184);
     public static readonly Color Ok = Color.FromRgb(52, 211, 153);
     public static readonly Color Warn = Color.FromRgb(251, 191, 36);
     public static readonly Color Bad = Color.FromRgb(248, 113, 113);
@@ -47,13 +49,14 @@ internal static class Ui
             Content = text,
             Background = Brush(bg),
             Foreground = Brush(fg),
-            Height = 32,
+            Height = 30,
             Padding = new Thickness(12, 0),
             HorizontalContentAlignment = global::Avalonia.Layout.HorizontalAlignment.Center,
             HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Stretch,
             CornerRadius = new CornerRadius(8),
             BorderThickness = new Thickness(0),
             FontFamily = Font,
+            FontSize = 13,
         };
     }
 
@@ -88,18 +91,30 @@ internal class DarkWindow : Window
     {
         var bar = new Grid
         {
-            Height = 40,
+            Height = 44,
             ColumnDefinitions = new ColumnDefinitions("*,Auto"),
-            Background = Ui.Brush(Color.FromRgb(34, 38, 45)),
+            Background = Ui.Brush(Ui.Bg),
         };
-        var label = Ui.Text(title, 14, weight: FontWeight.SemiBold);
-        label.Margin = new Thickness(14, 0, 0, 0);
+        var label = Ui.Text(title, 13, weight: FontWeight.SemiBold);
+        label.Margin = new Thickness(16, 0, 0, 0);
         bar.Children.Add(label);
-        var close = Ui.Ghost("关闭");
-        close.Width = 64;
-        close.Height = 28;
-        close.HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Right;
-        close.Margin = new Thickness(0, 0, 8, 0);
+        var close = new Button
+        {
+            Content = "关闭",
+            Width = 52,
+            Height = 26,
+            Margin = new Thickness(0, 0, 10, 0),
+            Padding = new Thickness(0),
+            Background = Brushes.Transparent,
+            Foreground = Ui.Brush(Ui.Muted),
+            BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(6),
+            FontFamily = Ui.Font,
+            FontSize = 12,
+            HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Right,
+            HorizontalContentAlignment = global::Avalonia.Layout.HorizontalAlignment.Center,
+            VerticalAlignment = global::Avalonia.Layout.VerticalAlignment.Center,
+        };
         close.Click += (_, _) => Close();
         Grid.SetColumn(close, 1);
         bar.Children.Add(close);
@@ -109,7 +124,11 @@ internal class DarkWindow : Window
             if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
                 BeginMoveDrag(e);
         };
-        return bar;
+        var rule = new Border { Height = 1, Background = Ui.Brush(Ui.Line) };
+        var wrap = new StackPanel();
+        wrap.Children.Add(bar);
+        wrap.Children.Add(rule);
+        return wrap;
     }
 
     protected static Border Card(Control child, Thickness? margin = null) => new()
@@ -117,8 +136,8 @@ internal class DarkWindow : Window
         Background = Ui.Brush(Ui.Card),
         BorderBrush = Ui.Brush(Ui.Line),
         BorderThickness = new Thickness(1),
-        CornerRadius = new CornerRadius(10),
-        Padding = new Thickness(12, 8),
+        CornerRadius = new CornerRadius(12),
+        Padding = new Thickness(12, 10),
         Margin = margin ?? new Thickness(0, 0, 0, 8),
         Child = child,
     };

@@ -28,7 +28,9 @@ internal sealed class PanelWindow : DarkWindow
     private readonly Button[] _caps = new Button[4];
     private readonly Button[] _switches = new Button[4];
     private RadioButton[] _modes = Array.Empty<RadioButton>();
+    private Border[] _modeCards = Array.Empty<Border>();
     private readonly TextBlock _total;
+    private readonly TextBlock _unit;
     private readonly TextBlock _footer;
     private ChartView _chart = null!;
     private readonly ComboBox _poll;
@@ -42,21 +44,24 @@ internal sealed class PanelWindow : DarkWindow
     public PanelWindow(LinuxHost host) : base(borderless: true)
     {
         _host = host;
-        Width = 440;
-        Height = 620;
+        Width = 404;
+        Height = 448;
         Title = "酷态科 10 号 Ultra";
         ShowInTaskbar = false;
 
-        _name = Ui.Text("酷态科", 15, weight: FontWeight.SemiBold);
-        _dot = new Border { Width = 8, Height = 8, CornerRadius = new CornerRadius(4), Background = Ui.Brush(Ui.Faint), Margin = new Thickness(10, 0, 6, 0) };
-        _status = Ui.Text("未连接", 12, Ui.Dim);
+        _name = Ui.Text("酷态科", 14, weight: FontWeight.SemiBold);
+        _dot = new Border { Width = 7, Height = 7, CornerRadius = new CornerRadius(4), Background = Ui.Brush(Ui.Faint), Margin = new Thickness(8, 0, 6, 0) };
+        _status = Ui.Text("未连接", 12, Ui.Muted);
         _pin = Ui.Ghost("固定");
-        _pin.Width = 64;
-        _pin.Height = 28;
+        _pin.Width = 58;
+        _pin.Height = 26;
+        _pin.FontSize = 12;
+        _pin.Padding = new Thickness(0);
+        _pin.CornerRadius = new CornerRadius(13);
         _pin.HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Right;
         _pin.Click += (_, _) => _host.SetPinned(!_host.Pinned);
 
-        var head = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), Margin = new Thickness(14, 10, 10, 0) };
+        var head = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), Margin = new Thickness(14, 10, 12, 0) };
         var titles = new StackPanel { Spacing = 2 };
         titles.Children.Add(_name);
         var statusRow = new StackPanel { Orientation = Orientation.Horizontal };
@@ -81,20 +86,33 @@ internal sealed class PanelWindow : DarkWindow
         };
 
         _tabs = new[] { Tab("读数"), Tab("控制"), Tab("模式"), Tab("曲线") };
-        var tabRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Margin = new Thickness(14, 10, 14, 8) };
+        var tabGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,*,*,*") };
         for (int i = 0; i < _tabs.Length; i++)
         {
             int n = i;
             _tabs[i].Click += (_, _) => SelectTab(n);
-            tabRow.Children.Add(_tabs[i]);
+            Grid.SetColumn(_tabs[i], i);
+            _tabs[i].Margin = new Thickness(2, 0);
+            tabGrid.Children.Add(_tabs[i]);
         }
+        var tabTrack = new Border
+        {
+            Background = Ui.Brush(Ui.Track),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(3),
+            Margin = new Thickness(14, 10, 14, 8),
+            Child = tabGrid,
+        };
 
-        _total = Ui.Text("--", 40, Ui.Dim, FontWeight.SemiBold);
+        _total = Ui.Text("", 32, Ui.Dim, FontWeight.SemiBold);
+        _unit = Ui.Text("", 14, Ui.Dim, FontWeight.Medium);
+        _unit.Margin = new Thickness(2, 0, 0, 3);
+        _unit.VerticalAlignment = global::Avalonia.Layout.VerticalAlignment.Bottom;
         _pages = new Control[] { BuildRead(), BuildControl(), BuildMode(), BuildChart(out _chart, out _span) };
         var body = new Grid { Margin = new Thickness(14, 0, 14, 0) };
         foreach (var p in _pages) body.Children.Add(p);
 
-        _footer = Ui.Text("", 12, Ui.Faint);
+        _footer = Ui.Text("", 12, Ui.Muted);
         _footer.TextWrapping = TextWrapping.Wrap;
         _poll = new ComboBox { Width = 88, FontFamily = Ui.Font };
         foreach (var (ms, label) in new (int, string)[] { (1000, "1 秒"), (2000, "2 秒"), (3000, "3 秒"), (5000, "5 秒"), (10000, "10 秒") })
@@ -110,7 +128,7 @@ internal sealed class PanelWindow : DarkWindow
             }
         };
 
-        var foot = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), Margin = new Thickness(14, 8, 14, 12) };
+        var foot = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"), Margin = new Thickness(14, 6, 14, 10) };
         foot.Children.Add(_footer);
         var reconnect = Ui.Ghost("重连");
         reconnect.Width = 64;
@@ -123,13 +141,20 @@ internal sealed class PanelWindow : DarkWindow
 
         var root = new DockPanel();
         DockPanel.SetDock(head, Dock.Top);
-        DockPanel.SetDock(tabRow, Dock.Top);
+        DockPanel.SetDock(tabTrack, Dock.Top);
         DockPanel.SetDock(foot, Dock.Bottom);
         root.Children.Add(head);
-        root.Children.Add(tabRow);
+        root.Children.Add(tabTrack);
         root.Children.Add(foot);
         root.Children.Add(body);
-        Content = root;
+        Content = new Border
+        {
+            Background = Ui.Brush(Ui.Bg),
+            BorderBrush = Ui.Brush(Ui.Line),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(16),
+            Child = root,
+        };
 
         KeyDown += (_, e) =>
         {
@@ -160,8 +185,9 @@ internal sealed class PanelWindow : DarkWindow
         for (int i = 0; i < _pages.Length; i++)
         {
             _pages[i].IsVisible = i == _tab;
-            _tabs[i].Background = Ui.Brush(i == _tab ? Ui.Ok : Ui.Card);
-            _tabs[i].Foreground = Ui.Brush(i == _tab ? Ui.Ink : Ui.Fg);
+            _tabs[i].Background = Ui.Brush(i == _tab ? Ui.Ok : Colors.Transparent);
+            _tabs[i].Foreground = Ui.Brush(i == _tab ? Ui.Ink : Ui.Muted);
+            _tabs[i].FontWeight = i == _tab ? FontWeight.SemiBold : FontWeight.Normal;
         }
         if (_tab == 3) _chart.InvalidateVisual();
     }
@@ -203,10 +229,49 @@ internal sealed class PanelWindow : DarkWindow
         _dot.Background = Ui.Brush(on ? Ui.Ok : snap.Status.Contains('…') || snap.Status.Contains("正在") ? Ui.Warn : Ui.Bad);
         _status.Text = on ? "已连接" + (snap.Firmware.Length > 0 ? " · " + snap.Firmware : "") : (snap.Error ?? snap.Status);
         _pin.Content = _host.Pinned ? "已固定" : "固定";
+        if (_host.Pinned)
+        {
+            _pin.Background = Ui.Brush(Ui.Ok);
+            _pin.Foreground = Ui.Brush(Ui.Ink);
+            _pin.BorderThickness = new Thickness(0);
+        }
+        else
+        {
+            _pin.Background = Brushes.Transparent;
+            _pin.Foreground = Ui.Brush(Ui.Muted);
+            _pin.BorderBrush = Ui.Brush(Ui.Line);
+            _pin.BorderThickness = new Thickness(1);
+        }
         Topmost = _host.AlwaysOnTop;
 
-        _total.Text = on ? WattStyle.Format(snap.TotalWatts) + " W" : "--";
-        _total.Foreground = Ui.Brush(on ? Ui.FromDrawing(WattStyle.Total(snap.TotalWatts)) : Ui.Dim);
+        _total.Text = "";
+        _total.Inlines!.Clear();
+        if (on)
+        {
+            var band = Ui.Brush(Ui.FromDrawing(WattStyle.Total(snap.TotalWatts)));
+            _total.Inlines.Add(new Avalonia.Controls.Documents.Run(WattStyle.Format(snap.TotalWatts))
+            {
+                FontSize = 32,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = band,
+            });
+            _total.Inlines.Add(new Avalonia.Controls.Documents.Run(" W")
+            {
+                FontSize = 15,
+                FontWeight = FontWeight.Medium,
+                Foreground = band,
+            });
+        }
+        else
+        {
+            _total.Inlines.Add(new Avalonia.Controls.Documents.Run("--")
+            {
+                FontSize = 32,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = Ui.Brush(Ui.Dim),
+            });
+        }
+        _unit.IsVisible = false;
 
         for (int i = 0; i < 4; i++)
         {
@@ -239,17 +304,23 @@ internal sealed class PanelWindow : DarkWindow
             }
 
             bool enabled = (snap.PortSwitch & (1 << i)) != 0;
-            _switches[i].Content = enabled ? "通电" : "断电";
-            _switches[i].Background = Ui.Brush(enabled ? Ui.Ok : Ui.Card);
-            _switches[i].Foreground = Ui.Brush(enabled ? Ui.Ink : Ui.Dim);
-            _switches[i].IsEnabled = _host.View.IsReady;
-            _switches[i].Opacity = _host.View.IsReady ? 1 : 0.45;
+            PaintSwitch(_switches[i], enabled, _host.View.IsReady);
         }
 
         _mute = true;
         int mode = snap.SceneMode;
         for (int i = 0; i < _modes.Length; i++)
-            _modes[i].IsChecked = DeviceClient.SceneModes[i].Value == mode;
+        {
+            bool selected = DeviceClient.SceneModes[i].Value == mode;
+            _modes[i].IsChecked = selected;
+            if (i < _modeCards.Length)
+            {
+                _modeCards[i].BorderBrush = Ui.Brush(selected ? Ui.Ok : Ui.Line);
+                _modeCards[i].Background = Ui.Brush(selected
+                    ? Color.FromArgb(32, Ui.Ok.R, Ui.Ok.G, Ui.Ok.B)
+                    : Ui.Card);
+            }
+        }
         _mute = false;
 
         if (!string.IsNullOrEmpty(snap.Error) && !on) _footer.Text = snap.Error;
@@ -266,50 +337,127 @@ internal sealed class PanelWindow : DarkWindow
 
     private Button Tab(string text)
     {
-        var b = Ui.Ghost(text);
-        b.Width = 72;
-        b.HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Left;
+        var b = new Button
+        {
+            Content = text,
+            Height = 28,
+            Padding = new Thickness(0),
+            Background = Brushes.Transparent,
+            Foreground = Ui.Brush(Ui.Muted),
+            BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(8),
+            FontFamily = Ui.Font,
+            FontSize = 13,
+            HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = global::Avalonia.Layout.HorizontalAlignment.Center,
+            VerticalAlignment = global::Avalonia.Layout.VerticalAlignment.Center,
+        };
         return b;
     }
 
     private Control BuildRead()
     {
         var stack = new StackPanel { Spacing = 8 };
-        stack.Children.Add(_total);
-        stack.Children.Add(Ui.Text("四口合计", 12, Ui.Faint));
+        var figure = new StackPanel
+        {
+            Orientation = global::Avalonia.Layout.Orientation.Horizontal,
+            VerticalAlignment = global::Avalonia.Layout.VerticalAlignment.Bottom,
+        };
+        figure.Children.Add(_total);
+        figure.Children.Add(_unit);
+        var hero = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(2, 0, 2, 0) };
+        hero.Children.Add(figure);
+        var caption = Ui.Text("四口合计", 12, Ui.Muted);
+        caption.VerticalAlignment = global::Avalonia.Layout.VerticalAlignment.Bottom;
+        caption.Margin = new Thickness(0, 0, 0, 6);
+        Grid.SetColumn(caption, 1);
+        hero.Children.Add(caption);
+        stack.Children.Add(hero);
+
+        var rows = new StackPanel { Spacing = 0 };
+        rows.Children.Add(ReadHead());
         for (int i = 0; i < 4; i++)
         {
             int n = i;
-            _portName[i] = Ui.Text(Snapshot.PortNames[i], 14, Ui.PortColors[i], FontWeight.SemiBold);
+            _portName[i] = Ui.Text(Snapshot.PortNames[i], 13, Ui.PortColors[i], FontWeight.SemiBold);
             _volts[i] = Ui.Text("—", 13, Ui.Faint);
             _amps[i] = Ui.Text("—", 13, Ui.Faint);
             _watts[i] = Ui.Text("—", 13, Ui.Faint);
-            _caps[i] = Ui.Ghost("采");
-            _caps[i].Width = 40;
-            _caps[i].HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Right;
+            _volts[i].TextAlignment = TextAlignment.Right;
+            _amps[i].TextAlignment = TextAlignment.Right;
+            _watts[i].TextAlignment = TextAlignment.Right;
+            _volts[i].HorizontalAlignment = _amps[i].HorizontalAlignment = _watts[i].HorizontalAlignment =
+                global::Avalonia.Layout.HorizontalAlignment.Stretch;
+            _caps[i] = new Button
+            {
+                Content = "采",
+                Width = 28,
+                Height = 24,
+                Padding = new Thickness(0),
+                Background = Brushes.Transparent,
+                Foreground = Ui.Brush(Ui.Ok),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(90, Ui.Ok.R, Ui.Ok.G, Ui.Ok.B)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(7),
+                FontFamily = Ui.Font,
+                FontSize = 12,
+                HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Right,
+                HorizontalContentAlignment = global::Avalonia.Layout.HorizontalAlignment.Center,
+            };
             _caps[i].Click += async (_, _) => await _host.ShowCapture(n);
-            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("64,90,90,*,Auto") };
+            var grid = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("56,78,78,*,32"),
+                Height = 36,
+            };
             Add(grid, _portName[i], 0);
             Add(grid, _volts[i], 1);
             Add(grid, _amps[i], 2);
             Add(grid, _watts[i], 3);
             Add(grid, _caps[i], 4);
-            stack.Children.Add(Card(grid));
+            rows.Children.Add(grid);
+            if (i < 3)
+                rows.Children.Add(new Border { Height = 1, Background = Ui.Brush(Ui.Line), Opacity = 0.7 });
         }
+        stack.Children.Add(Card(rows, new Thickness(0)));
         return stack;
+    }
+
+    private static Grid ReadHead()
+    {
+        var grid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("56,78,78,*,32"),
+            Margin = new Thickness(0, 0, 0, 2),
+        };
+        var v = Ui.Text("电压", 11, Ui.Faint);
+        var a = Ui.Text("电流", 11, Ui.Faint);
+        var w = Ui.Text("功率", 11, Ui.Faint);
+        v.TextAlignment = a.TextAlignment = w.TextAlignment = TextAlignment.Right;
+        v.HorizontalAlignment = a.HorizontalAlignment = w.HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Stretch;
+        Add(grid, v, 1);
+        Add(grid, a, 2);
+        Add(grid, w, 3);
+        return grid;
     }
 
     private Control BuildControl()
     {
         var stack = new StackPanel { Spacing = 8 };
-        stack.Children.Add(Ui.Text("点一下断电或恢复。没连上时开关是灰的，不会往设备里写。", 12, Ui.Faint));
+        stack.Children.Add(Ui.Text("点一下断电或恢复。没连上时开关是灰的，不会往设备里写。", 12, Ui.Muted));
+        var rows = new StackPanel();
         for (int i = 0; i < 4; i++)
         {
             int n = i;
-            var label = Ui.Text(Snapshot.PortNames[i], 15, Ui.PortColors[i], FontWeight.SemiBold);
-            _switches[i] = Ui.Ghost("通电");
-            _switches[i].Width = 72;
-            _switches[i].HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Right;
+            var label = Ui.Text(Snapshot.PortNames[i], 14, Ui.PortColors[i], FontWeight.SemiBold);
+            _switches[i] = new Button
+            {
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Padding = new Thickness(0),
+                HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Right,
+                VerticalAlignment = global::Avalonia.Layout.VerticalAlignment.Center,
+            };
             _switches[i].Click += async (_, _) =>
             {
                 bool want = (_host.View.PortSwitch & (1 << n)) == 0;
@@ -317,29 +465,75 @@ internal sealed class PanelWindow : DarkWindow
                 if (!r.Ok) _footer.Text = r.Error;
                 else Apply(_host.View.Last);
             };
-            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Height = 40 };
             Add(grid, label, 0);
             Add(grid, _switches[i], 1);
-            stack.Children.Add(Card(grid));
+            rows.Children.Add(grid);
+            if (i < 3)
+                rows.Children.Add(new Border { Height = 1, Background = Ui.Brush(Ui.Line), Opacity = 0.7 });
         }
+        stack.Children.Add(Card(rows, new Thickness(0)));
         return stack;
+    }
+
+    private static void PaintSwitch(Button button, bool on, bool ready)
+    {
+        var knob = new Border
+        {
+            Width = 14,
+            Height = 14,
+            CornerRadius = new CornerRadius(7),
+            Background = Ui.Brush(on ? Ui.Ink : Color.FromRgb(196, 204, 214)),
+            HorizontalAlignment = on
+                ? global::Avalonia.Layout.HorizontalAlignment.Right
+                : global::Avalonia.Layout.HorizontalAlignment.Left,
+            Margin = new Thickness(3, 0),
+            VerticalAlignment = global::Avalonia.Layout.VerticalAlignment.Center,
+        };
+        var track = new Border
+        {
+            Width = 36,
+            Height = 20,
+            CornerRadius = new CornerRadius(10),
+            Background = Ui.Brush(on ? Ui.Ok : Color.FromRgb(58, 66, 76)),
+            Child = knob,
+            VerticalAlignment = global::Avalonia.Layout.VerticalAlignment.Center,
+        };
+        var row = new StackPanel
+        {
+            Orientation = global::Avalonia.Layout.Orientation.Horizontal,
+            Spacing = 8,
+        };
+        row.Children.Add(track);
+        row.Children.Add(Ui.Text(on ? "通电" : "断电", 12, on ? Ui.Ok : Ui.Muted, FontWeight.Medium));
+        button.Content = row;
+        button.IsEnabled = ready;
+        button.Opacity = ready ? 1 : 0.4;
     }
 
     private Control BuildMode()
     {
         var stack = new StackPanel { Spacing = 8 };
-        stack.Children.Add(Ui.Text("写入后会再读一次。没连上时点不动。", 12, Ui.Faint));
+        stack.Children.Add(Ui.Text("写入后会再读一次。没连上时点不动。", 12, Ui.Muted));
         _modes = new RadioButton[DeviceClient.SceneModes.Length];
+        _modeCards = new Border[DeviceClient.SceneModes.Length];
         for (int i = 0; i < DeviceClient.SceneModes.Length; i++)
         {
             var (value, name, hint) = DeviceClient.SceneModes[i];
+            var title = Ui.Text(name, 14, weight: FontWeight.SemiBold);
+            var sub = Ui.Text(hint, 12, Ui.Muted);
+            sub.TextWrapping = TextWrapping.NoWrap;
+            var lines = new StackPanel { Spacing = 1, Margin = new Thickness(4, 0, 0, 0) };
+            lines.Children.Add(title);
+            lines.Children.Add(sub);
             var radio = new RadioButton
             {
-                Content = name + "    " + hint,
+                Content = lines,
                 GroupName = "scene",
                 FontFamily = Ui.Font,
                 Foreground = Ui.Brush(Ui.Fg),
                 IsEnabled = true,
+                Padding = new Thickness(0),
             };
             int mode = value;
             radio.PropertyChanged += async (_, e) =>
@@ -350,15 +544,25 @@ internal sealed class PanelWindow : DarkWindow
                 if (!r.Ok) _footer.Text = r.Error;
             };
             _modes[i] = radio;
-            stack.Children.Add(Card(radio));
+            var card = Card(radio, new Thickness(0, 0, 0, i == DeviceClient.SceneModes.Length - 1 ? 0 : 6));
+            card.Padding = new Thickness(10, 8);
+            _modeCards[i] = card;
+            stack.Children.Add(card);
         }
         return stack;
     }
 
     private Control BuildChart(out ChartView chart, out ComboBox span)
     {
-        chart = new ChartView { Height = 280, HistoryKey = _host.HistoryKey, WindowSeconds = _host.ChartSeconds };
-        span = new ComboBox { Width = 100, FontFamily = Ui.Font, HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Right };
+        chart = new ChartView
+        {
+            MinHeight = 168,
+            Height = 196,
+            HistoryKey = _host.HistoryKey,
+            WindowSeconds = _host.ChartSeconds,
+            ClipToBounds = true,
+        };
+        span = new ComboBox { Width = 92, Height = 28, FontFamily = Ui.Font, FontSize = 12, HorizontalAlignment = global::Avalonia.Layout.HorizontalAlignment.Right };
         foreach (var sec in new[] { 60, 300, 900, 1800 })
             span.Items.Add(new ComboBoxItem { Content = sec < 60 ? sec + " 秒" : (sec / 60) + " 分钟", Tag = sec });
         _mute = true;
@@ -381,7 +585,7 @@ internal sealed class PanelWindow : DarkWindow
                 view.InvalidateVisual();
             }
         };
-        var legend = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12, Margin = new Thickness(0, 8, 0, 0) };
+        var legend = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 14, Margin = new Thickness(2, 8, 0, 0) };
         for (int i = 0; i < 4; i++)
         {
             var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
@@ -391,11 +595,22 @@ internal sealed class PanelWindow : DarkWindow
         }
         var stack = new StackPanel();
         var top = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        top.Children.Add(Ui.Text("只留在内存里，退出就没了", 12, Ui.Faint));
+        var note = Ui.Text("只留在内存里，退出就没了", 12, Ui.Muted);
+        note.VerticalAlignment = global::Avalonia.Layout.VerticalAlignment.Center;
+        top.Children.Add(note);
         Grid.SetColumn(span, 1);
         top.Children.Add(span);
         stack.Children.Add(top);
-        stack.Children.Add(chart);
+        var frame = new Border
+        {
+            CornerRadius = new CornerRadius(12),
+            ClipToBounds = true,
+            Margin = new Thickness(0, 8, 0, 0),
+            BorderBrush = Ui.Brush(Ui.Line),
+            BorderThickness = new Thickness(1),
+            Child = chart,
+        };
+        stack.Children.Add(frame);
         stack.Children.Add(legend);
         return stack;
     }

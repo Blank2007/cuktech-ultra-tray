@@ -15,6 +15,7 @@ internal sealed class PillWindow : DarkWindow
     private readonly LinuxHost _host;
     private readonly TextBlock _text;
     private readonly Border _body;
+    private readonly Border _accent;
     private bool _dragged;
     private PixelPoint _originPos;
     private PixelPoint _originPtr;
@@ -34,18 +35,35 @@ internal sealed class PillWindow : DarkWindow
         {
             Text = "--",
             FontFamily = Ui.Font,
-            FontSize = 16,
+            FontSize = 15,
             FontWeight = FontWeight.SemiBold,
-            Foreground = Ui.Brush(Ui.Dim),
+            Foreground = Ui.Brush(Ui.Fg),
+            VerticalAlignment = global::Avalonia.Layout.VerticalAlignment.Center,
         };
+        var accent = new Border
+        {
+            Width = 3,
+            CornerRadius = new CornerRadius(2),
+            Background = Ui.Brush(Ui.Ok),
+            Margin = new Thickness(0, 2, 8, 2),
+        };
+        _accent = accent;
+        var row = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*"),
+            MinHeight = 18,
+        };
+        row.Children.Add(accent);
+        Grid.SetColumn(_text, 1);
+        row.Children.Add(_text);
         _body = new Border
         {
-            Background = new SolidColorBrush(Color.FromArgb(220, 22, 24, 28)),
-            BorderBrush = Ui.Brush(Ui.Line),
+            Background = new SolidColorBrush(Color.FromArgb(235, 22, 25, 30)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(180, 52, 211, 153)),
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(10, 3),
-            Child = _text,
+            CornerRadius = new CornerRadius(16),
+            Padding = new Thickness(10, 5, 12, 5),
+            Child = row,
         };
         Content = _body;
         PointerPressed += OnPressed;
@@ -56,8 +74,27 @@ internal sealed class PillWindow : DarkWindow
 
     public void Apply(string text, System.Drawing.Color color)
     {
+        var band = Ui.FromDrawing(color);
+        _accent.Background = Ui.Brush(band);
+        _text.Inlines?.Clear();
+        if (text.EndsWith('W') && text.Length > 1)
+        {
+            _text.Inlines!.Add(new Avalonia.Controls.Documents.Run(text[..^1])
+            {
+                Foreground = Ui.Brush(band),
+                FontSize = 15,
+                FontWeight = FontWeight.SemiBold,
+            });
+            _text.Inlines.Add(new Avalonia.Controls.Documents.Run("W")
+            {
+                Foreground = Ui.Brush(Ui.Muted),
+                FontSize = 11,
+                FontWeight = FontWeight.Medium,
+            });
+            return;
+        }
         _text.Text = text;
-        _text.Foreground = Ui.Brush(Ui.FromDrawing(color));
+        _text.Foreground = Ui.Brush(text == "--" ? Ui.Muted : band);
     }
 
     private void PlaceIfNeeded()
