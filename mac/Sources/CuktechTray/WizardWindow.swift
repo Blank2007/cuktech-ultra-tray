@@ -651,6 +651,9 @@ final class WizardController {
         shared.window?.orderOut(nil)
     }
 
+    /// 向导窗口现在是不是摆在用户眼前。别的入口（比如「又点了一次 app」）靠它判断要不要抢戏。
+    var isShowing: Bool { window?.isVisible ?? false }
+
     private func present(settings: AppSettings, demo: String?, onDone: ((AppSettings) -> Void)?) {
         if let win = window, win.isVisible {
             win.makeKeyAndOrderFront(nil)

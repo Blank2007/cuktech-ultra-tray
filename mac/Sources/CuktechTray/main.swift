@@ -64,6 +64,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// 同一个 app 被再点一次时 macOS 只发这个事件，不会开第二个进程。
+    /// 不实现它，用户「再点一下 app」就完全没有反应（面板也不会被摆出来）。
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        controller?.handleReopen()
+        return true
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         controller?.shutdown()
     }

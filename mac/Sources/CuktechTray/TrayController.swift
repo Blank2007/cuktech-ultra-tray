@@ -373,6 +373,20 @@ final class TrayController: NSObject {
         panel.toggle(relativeTo: statusItem.button)
     }
 
+    /// 用户又从访达 / 启动台 / Dock 点了这个 app。macOS 不会为同一个 app 起第二个进程，
+    /// 只会发一个 reopen 事件（见 main.swift 的 applicationShouldHandleReopen）。0.2.0 之前没接它，
+    /// 表现就是「再点一次 app 什么也不发生」——跟 Windows 版「双击 exe 拉不起来」是同一类毛病。
+    func handleReopen() {
+        log.write("[tray] 用户又点了一次 app，把面板摆出来")
+        // 向导或设置窗在场就别再叠一个浮窗上去，直接把那个拉到前面。
+        if WizardController.shared.isShowing {
+            WizardController.show(settings: settings)
+            return
+        }
+        panel.show(relativeTo: statusItem.button)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
     /// 菜单栏右键进来的设置面板。先把功率面板收起来，免得两个浮窗叠在一起。
     @objc private func showSettings() {
         panel.close()

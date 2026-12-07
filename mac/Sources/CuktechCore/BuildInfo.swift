@@ -34,6 +34,10 @@ public enum BuildInfo {
     ///        新增定时窗口（挑口 + 设备端倒计时 / 钟点到点两条路）与面板控制页点接口名直接定时的弹出菜单；
     ///        规则按墙钟算、错过 2 小时内补执行、到点没连上每秒重试最多 5 分钟，写在 config.json 的 timerRules；
     ///        端口开关写入改成隔一拍回读验证（SET 后紧接 GET 会滞后 1.2~2.4 秒）。
-    public static let version = "0.2.0"
+    /// 0.2.1：修「app 已经在跑的时候再点一次图标什么也不发生」——macOS 不会起第二个进程，
+    ///        只发 reopen 事件，而 0.2.0 及以前没实现 applicationShouldHandleReopen，事件被直接丢掉。
+    ///        现在转给 TrayController.handleReopen()：按状态栏图标位置把面板摆出来并激活 app；
+    ///        配对向导开着时只把向导提到前面，不叠面板。
+    public static let version = "0.2.1"
     public static let channel = "mac"
 }

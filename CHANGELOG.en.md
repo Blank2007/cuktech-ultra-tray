@@ -4,6 +4,56 @@ This project first ran on just one of my own machines and was later put on GitHu
 what follows is organized by "what was done" rather than by release; the version numbers just
 kept climbing so they line up with the file versions inside the installers.
 
+## 0.6.2 — 2026-12-07
+
+A day of real-machine use of 0.6.1 turned up three states that all looked like "the app is dead". This round fixes what the logs could pin down:
+
+- **The panel vanishes and never comes back**: the process is alive, the message loop is fine and the log looks normal,
+  but enumerating its windows leaves only `CuktechAot.shell.1` — every `CuktechAot.panel.*` is gone (the panel hwnd from the
+  startup log is `IsWindow == false` too). The only code that destroys a panel is `Dispose` (rebuild or exit), yet the log has
+  no rebuild line, so `_panels` holds a zombie: a dead window behind a live object. `TogglePanel` stayed silent because a
+  pinned panel is never hidden (`HideNow` returns early without logging) and `ActivePanel` never rebuilt because `_focus`
+  was still set. Now:
+  - `EnsurePanelsAlive(why)` runs before anything touches the panels (tray click, show request, timer tick): entries whose
+    `IsValid` is false are dropped and rebuilt, and a dangling `_focus` is refilled —
+    log line `[panel] 自愈(why)：车队 n=… 死=… -> 重建`
+  - the timer sweeps every 5 s (`watchdog`), so **the panel comes back within 5 s without the user doing anything**
+  - `ShowPanelOne` is now a guard shell: a dead window only logs `[panel] 窗口已经没了，跳过这块` instead of positioning a dead handle
+  - `PanelWindow.Dispose` logs `[panel] dispose hwnd=… 线程=… 栈=…` (no stack frames under AOT, but the thread id tells the
+    UI thread from a background one) — so the next "it vanished" leaves a trace
+- **Double-clicking the exe does nothing**: the second instance's hand-off branch used to be silent (`catch {}` → `return 0`).
+  Success now logs `[start] 已有实例在跑：已请求它把面板弹出来`, failure logs `[start] 已有实例在跑，但通知它失败: …`
+  (a low-integrity process opening a high-integrity instance's event gets exactly that `UnauthorizedAccessException`).
+  The receiving side verifies too: `ShowPanel(verify: true)` looks again after 700 ms, rebuilds and retries once, and only then gives up with a log line
+- **The right-click menu does nothing / pops up and never closes**: the menu owner was the 1x1 `CuktechAot.shell.1` host window,
+  which had never been shown — `SetForegroundWindow` on a never-shown window is a no-op, and a menu without foreground goes
+  "sticky" (on the real machine it hung for a minute and a half). The host window now moves to `-32000,-32000` and calls
+  `ShowWindow(SW_SHOWNOACTIVATE)` (`WS_EX_TOOLWINDOW`, so no taskbar button), and the previous foreground window is restored
+  after the menu closes. `NativeMenu` also gained a "one menu at a time" gate (`IsOpen` is real now) and ignores duplicate
+  right-clicks within 250 ms of closing, so `WM_RBUTTONUP` and `WM_CONTEXTMENU` can no longer each open a menu
+- **Diagnostic switches** (only when started with them, normal use is unaffected): `--panel-zombie` (destroys the panel window
+  after 6 s and then simulates "the user double-clicked the exe again"), `--instance-tag=xx` (uses another pair of single-instance
+  mutex / wake event, so the hand-off chain can be rehearsed while the real instance keeps running)
+- Verified on a real machine (125% scaling, two monitors, log at `logs\app.log`): the watchdog heals a zombie in 4.1 s; after the
+  destroy, simulating a double-click gives `[panel] 自愈(show)` → rebuild → `visible=True`; the cross-instance chain is
+  `[start] 已有实例在跑…` → `[panel] show n=1 anchor=False verify` → `restore … visible=True`; only one menu opens and ESC closes it
+- Honestly recorded: who destroyed that window is still unknown (the old log has neither a rebuild line nor a dispose line).
+  This release adds "it heals itself" and "next time there's a trace"; while the panel was a zombie, the "Show power panel"
+  menu item was dead as well — same root cause
+
+## macOS 0.2.1 — 2026-12-07
+
+This release fixes one thing: **clicking the app again while it is already running does nothing**.
+
+- macOS never starts a second process for the same app. When the user clicks it again from Finder / Launchpad / the Dock, the
+  system only sends a reopen event to the running instance; 0.2.0 and earlier had no `applicationShouldHandleReopen`, so the event
+  was dropped. That made "click it again" look like a dead app whenever the panel was closed or buried under other windows —
+  the same complaint as Windows' "double-clicking the exe doesn't bring it up"
+- `AppDelegate` now implements `applicationShouldHandleReopen` and forwards to `TrayController.handleReopen()`: it logs
+  `[tray] 用户又点了一次 app，把面板摆出来`, then shows the panel relative to the status item and activates the app. If the
+  pairing wizard is open it just brings that window forward instead of stacking a panel on top
+- The mac version number has been independent of Windows since 0.2.0; this one corresponds to Windows 0.6.2
+
 ## macOS 0.2.0 — 2026-11-30
 
 The mac build catches up with Windows 0.6.1's scheduled shutdown. It used to have only the **on-device countdown**
