@@ -10,6 +10,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6.svg" alt="Platform: Windows 10 / 11">
   <img src="https://img.shields.io/badge/Platform-macOS%2013%2B-000000.svg" alt="Platform: macOS 13+">
+  <img src="https://img.shields.io/badge/Platform-Linux%20x64-FCC624.svg" alt="Platform: Linux x64">
   <img src="https://img.shields.io/badge/.NET-8-512BD4.svg" alt=".NET 8">
   <a href="https://github.com/Blank2007/cuktech-ultra-tray/releases/latest"><img src="https://img.shields.io/github/v/release/Blank2007/cuktech-ultra-tray" alt="最新版本"></a>
 </p>
@@ -35,6 +36,10 @@
 > 以及**第一次打开必须点同意**的隐私说明（和 Windows 一样）。
 > 和自己这台充电器通信的部分完全独立于界面，协议层在 Linux 上都能跑单测。
 > macOS 版的版本号从 **0.1.0** 起自己算，不再跟 Windows 的 0.5.x 绑在一起（当前 **0.2.0**）。
+>
+> 🐧 **Linux 版在 [`linux/`](linux/README.md)**：同一套协议、同一份轮询（Windows 的 `DeviceClient`），蓝牙换成 BlueZ。
+> 桌面右上角一条可以拖走的功率数字对应 Windows 任务栏上的那一块，托盘图标是一枚跟着功率变色的闪电。
+> 版本号自己从 **0.1.0** 起算。解压 `CuktechTray-<版本>-linux-x64.tar.gz` 直接跑，不用装 .NET。
 
 ![macOS 配对向导](docs/mac-wizard.png)
 

@@ -8,7 +8,7 @@ using Windows.Foundation;
 namespace ProbeCs;
 
 /// <summary>把 WinRT GATT 包成 MibleSession 需要的字节通道。</summary>
-public sealed class WinRtMibleLink : IMibleLink, IAsyncDisposable
+public sealed class WinRtMibleLink : IMibleTransport
 {
     public static readonly Guid MiService = new("0000fe95-0000-1000-8000-00805f9b34fb");
 

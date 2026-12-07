@@ -1,7 +1,6 @@
 using System.Runtime.InteropServices;
 using System.Text;
 using CuktechMible;
-using ProbeCs;
 
 namespace CuktechTray;
 
@@ -9,7 +8,7 @@ namespace CuktechTray;
 /// 后台设备客户端：连接 → 认证 → 轮询四口功率，掉线自动重连。
 /// 所有 UI 事件都通过构造时捕获的 SynchronizationContext 回到界面线程。
 /// </summary>
-internal sealed class DeviceClient : IDeviceView
+internal sealed partial class DeviceClient : IDeviceView
 {
     private readonly Settings _settings;
     private readonly DeviceProfile _profile;
@@ -32,7 +31,6 @@ internal sealed class DeviceClient : IDeviceView
         _profile = profile;
         _settings = settings;
         _ui = ui;
-        WinRtMibleLink.Diag = s => Log(s);
     }
 
     /// <summary>这个 client 负责的那台设备。</summary>
@@ -716,7 +714,8 @@ internal sealed class DeviceClient : IDeviceView
         var addr = ParseMac(_profile.Mac);
         PublishStatus("正在连接…", connected: false);
 
-        await using var link = await WinRtMibleLink.ConnectAsync(addr, sessionCt).ConfigureAwait(false);
+        // 平台传输在另一份 partial 里：Windows = WinRT，Linux = BlueZ。
+        await using var link = await OpenTransportAsync(addr, sessionCt).ConfigureAwait(false);
         link.Disconnected += () => _linkLost.Set();
 
         string firmware = "";
@@ -899,4 +898,10 @@ internal sealed class DeviceClient : IDeviceView
         LogSink.Write(s);
         // 生产环境不落地到控制台，调试时可用调试器查看
     }
+
+    /// <summary>
+    /// 打开这条会话的 GATT 传输。实现分开放，是为了让本文件能同时编进 Windows 和 Linux，
+    /// 又不去引用对方的蓝牙栈。
+    /// </summary>
+    private static partial Task<IMibleTransport> OpenTransportAsync(ulong address, CancellationToken ct);
 }

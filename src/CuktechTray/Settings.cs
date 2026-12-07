@@ -237,6 +237,14 @@ internal sealed class Settings
     public double TaskbarWidthDip { get; set; } = 84;
 
     /// <summary>
+    /// Linux 桌面功率条的位置（像素，相对屏幕左上角）。int.MinValue = 还没拖过，
+    /// 默认贴在工作区右上角。Windows 不读这两个字段；老的 settings.json 没有它们时
+    /// 反序列化成默认值，写回去多两个键，旧版本会忽略不认识的字段。
+    /// </summary>
+    public int LinuxPillX { get; set; } = int.MinValue;
+    public int LinuxPillY { get; set; } = int.MinValue;
+
+    /// <summary>
     /// 面板「曲线」页签显示多长的时间窗（秒）。10..1800，默认 60。
     /// 点页签右上角那枚胶囊会在 1/5/15/30 分钟之间循环，右键菜单里还能自己填。
     /// </summary>
@@ -258,13 +266,21 @@ internal sealed class Settings
     private static string? _resolvedPath;
 
     /// <summary>
+    /// 自测把配置指到临时文件，避免 --selftest 把用户的 settings.json 盖掉。
+    /// 正常运行留 null。
+    /// </summary>
+    internal static string? FilePathOverride;
+
+    /// <summary>
     /// 配置文件的落点。优先跟 exe 同目录（便携模式，拷走就带走配置）；
     /// 如果 exe 放在 Program Files 这类不可写的地方，就退到 %LOCALAPPDATA%\CuktechTray\settings.json。
+    /// Linux 上 LocalApplicationData 是 ~/.local/share。
     /// </summary>
     public static string FilePath
     {
         get
         {
+            if (FilePathOverride is not null) return FilePathOverride;
             if (_resolvedPath is not null) return _resolvedPath;
 
             var portable = Path.Combine(AppContext.BaseDirectory, "settings.json");

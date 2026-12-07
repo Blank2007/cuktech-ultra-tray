@@ -39,6 +39,8 @@
     <Compile Include="..\CuktechTray\LogSink.cs" Link="Shared\LogSink.cs" />
     <Compile Include="..\CuktechTray\Settings.cs" Link="Shared\Settings.cs" />
     <Compile Include="..\CuktechTray\DeviceClient.cs" Link="Shared\DeviceClient.cs" />
+    <Compile Include="..\CuktechTray\DeviceClient.Win.cs" Link="Shared\DeviceClient.Win.cs" />
+    <Compile Include="..\CuktechTray\WidgetLabel.cs" Link="Shared\WidgetLabel.cs" />
     <Compile Include="..\CuktechTray\IDeviceView.cs" Link="Shared\IDeviceView.cs" />
     <Compile Include="..\CuktechTray\DeviceSettings.cs" Link="Shared\DeviceSettings.cs" />
     <Compile Include="..\CuktechTray\Capture.cs" Link="Shared\Capture.cs" />

@@ -54,6 +54,17 @@ This release fixes one thing: **clicking the app again while it is already runni
   pairing wizard is open it just brings that window forward instead of stacking a panel on top
 - The mac version number has been independent of Windows since 0.2.0; this one corresponds to Windows 0.6.2
 
+## Linux 0.1.0 — 2026-12-07
+
+Windows stays at 0.6.2. Linux numbers itself, starting at 0.1.0, the same way macOS does.
+
+- Code is in `src/CuktechTrayLinux/`. Protocol, polling, settings, timers and the power history are the Windows sources. The one line in `DeviceClient` that opens Bluetooth is now a partial method: Windows is still WinRT, Linux is BlueZ over the system D-Bus
+- UI: a tray bolt whose colour follows the power band, a draggable desktop watt pill, the four-tab panel (readings / control / mode / chart), QR pairing, device settings, single-port capture with CSV export, scheduled shutdown, and the first-launch privacy notice
+- `settings.json` is the same file. Two new fields, `LinuxPillX` / `LinuxPillY`, have defaults, so old files still load. A Windows build ignores keys it does not know
+- Install goes to `~/.local/share/CuktechTray` for the current user, no root. Update check only accepts `CuktechTray-<version>-linux-x64.tar.gz` and will not download the Windows exe when that asset is absent
+- `CuktechTray --selftest` needs no charger (migration, timers, colours, which release asset would be picked). The BLE authentication itself has not been run against hardware on Linux yet
+- Build with `linux/build.sh`. The tarball is `dist/CuktechTray-<version>-linux-x64.tar.gz`. CI is `.github/workflows/linux.yml`
+
 ## macOS 0.2.0 — 2026-11-30
 
 The mac build catches up with Windows 0.6.1's scheduled shutdown. It used to have only the **on-device countdown**

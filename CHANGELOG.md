@@ -51,6 +51,17 @@
   配对向导正开着的时候只把向导窗口提到前面，不在上面再叠一个面板
 - mac 版号从 0.2.0 起就和 Windows 分开走，这一版对应 Windows 0.6.2
 
+## Linux 0.1.0 — 2026-12-07
+
+Windows 的版本停在 0.6.2，没有因为这次移植改号。Linux 跟 macOS 一样自己编号，从 0.1.0 起。
+
+- 源码在 `src/CuktechTrayLinux/`，协议、轮询、配置、定时、曲线历史跟 Windows 共用。`DeviceClient` 打开蓝牙的那一行收成 partial：Windows 仍是 WinRT，Linux 是 BlueZ（系统 D-Bus 上的 `org.bluez`）
+- 界面：托盘闪电（颜色跟功率档走）+ 可拖动的桌面功率条 + 四页签面板（读数 / 控制 / 模式 / 曲线）+ 扫码配对 + 设备设置 + 单口采集导出 CSV + 定时关闭 + 隐私同意
+- 配置还是 `settings.json`。多了 `LinuxPillX` / `LinuxPillY` 两个带默认值的字段，旧文件能直接读；Windows 不认识的键会忽略
+- 安装到 `~/.local/share/CuktechTray`，只写当前用户，不需要 root。检查更新只认 `CuktechTray-<版本>-linux-x64.tar.gz`，没有这份资产就不会去下 Windows 的 exe
+- 自测 `CuktechTray --selftest` 不连蓝牙（配置迁移、定时、取色、更新包挑选）。真机认证这条还没在 Linux 上跑过
+- 构建：`linux/build.sh`，产物 `dist/CuktechTray-<版本>-linux-x64.tar.gz`。CI 在 `.github/workflows/linux.yml`
+
 ## macOS 0.2.0 — 2026-11-30
 
 mac 版把 Windows 0.6.1 的「定时关闭」补齐了。原来只有**设备端倒计时**（设置窗口里每口 15/30/60/120 分钟，
