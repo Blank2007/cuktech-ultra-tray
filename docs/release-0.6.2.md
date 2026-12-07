@@ -72,7 +72,7 @@ macOS 不会给同一个 app 起第二个进程。用户从访达 / 启动台 / 
 | 文件 | 大小 | 说明 |
 | --- | --- | --- |
 | `CuktechTray-0.6.2-win.exe` | **11.0 MB**（11,576,320 字节） | Windows：绿色版 + 安装器二合一 |
-| `CuktechTray-0.2.1-mac.zip` | **约 1.9 MB**（由 CI 打包，实际字节数看 Release 上的资产） | macOS：0.2.1 的 .app（universal，Apple Silicon 与 Intel 都跑） |
+| `CuktechTray-0.2.1-mac.zip` | **1.9 MB**（1,944,963 字节） | macOS：0.2.1 的 .app（universal，Apple Silicon 与 Intel 都跑） |
 
 ## 校验
 
@@ -81,6 +81,10 @@ macOS 不会给同一个 app 起第二个进程。用户从访达 / 启动台 / 
 大小   11,576,320 字节
 版本   0.6.2.0
 SHA256 A880F8AEF2CBA900C9EEEEFAEB7E8231DE6960035D9877E78781EAA1C95D2ABD
+
+文件   CuktechTray-0.2.1-mac.zip    （解出来是 CuktechTray.app，Info.plist 里 CFBundleShortVersionString = 0.2.1）
+大小   1,944,963 字节
+SHA256 CB58D76E1186CE55D0EB8A557DA1AB95BA7635F18BF391F570DD8103614336F6
 ```
 
 ## 系统要求

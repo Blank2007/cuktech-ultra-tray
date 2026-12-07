@@ -59,7 +59,7 @@ macOS never starts a second process for the same app. When the user clicks it ag
 | File | Size | Notes |
 | --- | --- | --- |
 | `CuktechTray-0.6.2-win.exe` | **11.0 MB** (11,576,320 bytes) | Windows: portable + installer in one file |
-| `CuktechTray-0.2.1-mac.zip` | **~1.9 MB** (packed by CI; check the actual asset size on the Release) | macOS: the 0.2.1 .app (universal, Apple Silicon and Intel) |
+| `CuktechTray-0.2.1-mac.zip` | **1.9 MB** (1,944,963 bytes) | macOS: the 0.2.1 .app (universal, Apple Silicon and Intel) |
 
 ## Checksums
 
@@ -68,6 +68,10 @@ file   CuktechTray-0.6.2-win.exe  (built locally as CuktechTray.exe, same file)
 size   11,576,320 bytes
 ver    0.6.2.0
 SHA256 A880F8AEF2CBA900C9EEEEFAEB7E8231DE6960035D9877E78781EAA1C95D2ABD
+
+file   CuktechTray-0.2.1-mac.zip    (unzips to CuktechTray.app, CFBundleShortVersionString = 0.2.1)
+size   1,944,963 bytes
+SHA256 CB58D76E1186CE55D0EB8A557DA1AB95BA7635F18BF391F570DD8103614336F6
 ```
 
 ## Requirements
