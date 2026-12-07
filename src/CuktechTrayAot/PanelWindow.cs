@@ -1277,8 +1277,33 @@ internal sealed class PanelWindow : WinBase
 
     public bool IsForeground => IsValid && Native.GetForegroundWindow() == Hwnd;
 
+    /// <summary>--panel-zombie 诊断用：把自己的窗口销毁掉，模拟真机上出现过的「窗口没了、对象还在」。</summary>
+    public bool KillForTest()
+    {
+        if (!IsValid) return false;
+        Native.DestroyWindow(Hwnd);
+        return true;
+    }
+
     public override void Dispose()
     {
+        // 面板窗口凭空消失过一次（进程还在、对象还在、hwnd 没了），只靠现有日志查不出是谁销毁的。
+        // 这里把销毁点和调用栈打一行，下次再出现就能一眼看出是重建、退出，还是别的什么在动手。
+        try
+        {
+            var frames = new System.Diagnostics.StackTrace(1, false).GetFrames();
+            var sb = new System.Text.StringBuilder();
+            for (int i = 0; i < frames.Length && i < 5; i++)
+            {
+                var m = frames[i].GetMethod();
+                if (m is null) continue;
+                if (sb.Length > 0) sb.Append(" <- ");
+                sb.Append(m.DeclaringType?.Name).Append('.').Append(m.Name);
+            }
+            LogSink.Write("[panel] dispose hwnd=0x" + Hwnd.ToString("X")
+                + " 线程=" + Environment.CurrentManagedThreadId + " 栈=" + sb);
+        }
+        catch { }
         _client.Updated -= OnClientUpdated;
         DisposeFonts();
         Native.KillTimer(Hwnd, (UIntPtr)1);

@@ -49,27 +49,44 @@ internal static class NativeMenu
     private static readonly Dictionary<int, Action?> Actions = new();
     private static int _nextId = 1000;
 
+    // 菜单现在是不是开着（TrackPopupMenuEx 自带模态消息循环，开着的时候它会一直卡在这一句里）
+    private static int _open;
+
     /// <summary>
     /// 在屏幕坐标 (sx, sy) 弹出菜单，用户选完就执行对应动作。
     /// 这个调用会阻塞到菜单关闭（TrackPopupMenuEx 自带消息循环），跟 WinForms 的 TrackPopupMenu 一样。
     /// </summary>
     public static void Show(IntPtr owner, MenuEntry[] items, int sx, int sy)
     {
+        if (_open != 0)
+        {
+            LogSink.Write("[menu] 上一个菜单还开着，忽略这次");
+            return;
+        }
+        _open = 1;
         Actions.Clear();
         int defaultPos = -1;
         IntPtr menu = Build(items, ref defaultPos);
-        if (menu == IntPtr.Zero) return;
+        if (menu == IntPtr.Zero) { _open = 0; return; }
 
         try
         {
             // 「显示功率面板」是主项，让它像系统默认项那样加粗。
             if (defaultPos >= 0) Native.SetMenuDefaultItem(menu, (uint)defaultPos, 1);
+            IntPtr prev = Native.GetForegroundWindow();
             Native.SetForegroundWindow(owner);
             int cmd = Native.TrackPopupMenuEx(menu,
                 Native.TPM_RETURNCMD | Native.TPM_RIGHTBUTTON | Native.TPM_NONOTIFY, sx, sy, owner, IntPtr.Zero);
             // 菜单关闭后补一条空消息，避免「点完之后第一下点击被吞」的老毛病。
             Native.PostMessageW(owner, Native.WM_NULL, IntPtr.Zero, IntPtr.Zero);
-            if (cmd <= 0) return;
+            LogSink.Write("[menu] closed cmd=" + cmd);
+            if (cmd <= 0)
+            {
+                // 只是点开看看又关掉：把前台还给原来那个窗口。
+                // owner 是我们自己的隐藏宿主窗口，让它一直占着前台会连累输入法和 Alt+Tab 顺序。
+                if (prev != IntPtr.Zero && prev != owner && Native.IsWindow(prev)) Native.SetForegroundWindow(prev);
+                return;
+            }
             if (!Actions.TryGetValue(cmd, out var act) || act is null) return;
             try
             {
@@ -82,12 +99,13 @@ internal static class NativeMenu
         }
         finally
         {
+            _open = 0;
             Native.DestroyMenu(menu);
             Actions.Clear();
         }
     }
 
-    public static bool IsOpen => false;   // 系统菜单自己管生命周期，这里只需要保持调用方编译不变
+    public static bool IsOpen => _open != 0;   // 系统菜单自己管生命周期，但「开着没有」得记着
 
     public static void CloseAll() { }     // 同上：没有需要自己关的窗口了
 

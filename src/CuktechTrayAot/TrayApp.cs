@@ -59,6 +59,13 @@ internal sealed class TrayApp : WinBase
     private bool _quitting;
     private bool _updating;
 
+    // 面板车队自愈 / 弹出后回看（0.6.2）：真机上出现过「面板窗口被人销毁、_panels 里还是老对象」的
+    // 僵尸态 —— 之后托盘左键、双击 exe、菜单里点「显示功率面板」全都毫无反应，而且一行日志都不留。
+    private long _healAt = -1;
+    private long _showVerifyAt = -1;
+    private int _showRetry;
+    private long _menuClosedAt = -1;
+
     public TrayApp(Settings settings, ShowOnStart showOnStart, UiDispatcher ui, bool openControl = false)
     {
         _settings = settings;
@@ -68,6 +75,14 @@ internal sealed class TrayApp : WinBase
         CreateWin(0, 0, Native.WS_EX_TOOLWINDOW, Native.WS_POPUP, IntPtr.Zero, "shell");
         if (!IsValid) throw new InvalidOperationException("托盘宿主窗口建不起来");
         _ui.Attach(Hwnd, Native.WM_APP_POST);
+
+        // 显示一下再挪到虚拟屏外：右键菜单的 owner 就是它，而 SetForegroundWindow 对
+        // 从来没 ShowWindow 过的窗口是空操作 —— 拿不到前台的 owner 弹出 TrackPopupMenuEx，
+        // 菜单会「出来之后不自己收起」（用户点外面也不走），鼠标点一下就是双份右键消息。
+        // 挪到 -32000 只有内部记账在用，用户看不见，也不会进 Alt+Tab（WS_EX_TOOLWINDOW）。
+        Native.SetWindowPos(Hwnd, IntPtr.Zero, -32000, -32000, 1, 1,
+            Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
+        Native.ShowWindow(Hwnd, Native.SW_SHOWNOACTIVATE);
 
         // 车队：每台启用的设备各自一个 DeviceClient，面板各订阅自己那一台
         _hub = new DeviceHub(settings, ui);
@@ -186,7 +201,9 @@ internal sealed class TrayApp : WinBase
         if (_showPending)
         {
             _showPending = false;
-            ShowPanel(false);
+            // 这条路径就是「用户又双击了一次 exe」：必须保证真有东西出来，
+            // 所以弹完记一个回看时刻，700ms 后发现没东西就自愈重建（见 OnTimer）
+            ShowPanel(false, null, verify: true);
         }
     }
 
@@ -283,6 +300,40 @@ internal sealed class TrayApp : WinBase
                 _saveAt = now + 1200;
             }
 
+            // 面板点名（0.6.2）：每 5 秒核一遍车队里每个窗口是不是还活着。
+            // 真机上出现过「窗口销毁了、_panels 还留着」的状态，那时整个程序等于死了：
+            // 点托盘没反应、双击 exe 也没反应、菜单里点「显示功率面板」还是没反应。
+            if (_healAt < 0 || now >= _healAt)
+            {
+                _healAt = now + 5000;
+                int dead = 0;
+                foreach (var panel in _panels) if (!panel.IsValid) dead++;
+                if (dead > 0 || _panels.Count == 0) EnsurePanelsAlive("watchdog");
+            }
+
+            // 回看：刚弹过面板却没看见的话，重建一次再弹（最多两次，免得死循环）
+            if (_showVerifyAt >= 0 && now >= _showVerifyAt)
+            {
+                _showVerifyAt = -1;
+                if (_panels.Count > 0 && _panels.Any(x => x.Visible))
+                {
+                    _showRetry = 0;
+                }
+                else if (_showRetry < 2)
+                {
+                    _showRetry++;
+                    LogSink.Write("[panel] 弹完没看见面板（n=" + _panels.Count + " 可见=0），自愈重建后重试 " + _showRetry);
+                    try { RebuildPanels(); } catch (Exception ex) { LogSink.Write("[panel] 自愈重建失败: " + ex.Message); }
+                    ShowPanel(false);
+                    _showVerifyAt = now + 900;
+                }
+                else
+                {
+                    LogSink.Write("[panel] 重试 " + _showRetry + " 次仍然没弹出来，这次先放弃（下一次点击再试）");
+                    _showRetry = 0;
+                }
+            }
+
             // 定时关闭：1 秒一次就够（时间基准是墙钟，跟这个 100ms 定时器无关）
             if (_timer is not null && now >= _timerAt)
             {
@@ -307,7 +358,7 @@ internal sealed class TrayApp : WinBase
         LogSink.Write("[panel] startup tick mode=" + _showOnStart);
         if (_panels.Any(x => x.Pinned))
         {
-            ShowPanel(false);
+            ShowPanel(false, null, verify: true);
             return;
         }
 
@@ -332,7 +383,7 @@ internal sealed class TrayApp : WinBase
         // 正常启动：锚在工作区右下角。先临时关掉「失焦自动收起」——
         // 启动瞬间窗口没有前台输入权，很容易刚显示就被抢焦点收掉。
         foreach (var panel in _panels) panel.SuppressAutoHide = true;
-        ShowPanel(false);
+        ShowPanel(false, null, verify: true);
         _releasePending = true;
         _releaseAt = Environment.TickCount64 + 12000;
     }
@@ -541,24 +592,43 @@ internal sealed class TrayApp : WinBase
 
     private void TogglePanel()
     {
+        // 僵尸态（窗口没了）在这里先修掉：否则下面 anyVisible=false 会走进 ShowPanel，
+        // 而 ShowPanel 面对一堆死窗口一样弹不出东西，用户就觉得「点了没反应」。
+        EnsurePanelsAlive("toggle");
+
         // 多台时「一起弹、一起收」：点一下托盘图标应该是全部出来，而不是只出来一块
-        bool anyVisible = _panels.Any(x => x.Visible);
-        if (anyVisible)
+        int visible = 0, pinnedSkipped = 0;
+        foreach (var panel in _panels) if (panel.Visible) visible++;
+        if (visible > 0)
         {
             foreach (var panel in _panels)
-                if (panel.Visible) panel.HideNow("toggle");
+            {
+                if (!panel.Visible) continue;
+                if (panel.Pinned) pinnedSkipped++;   // 固定面板本来就不自动收，这里点一下也不收
+                else panel.HideNow("toggle");
+            }
+            LogSink.Write("[panel] toggle 收起 visible=" + visible + " 固定跳过=" + pinnedSkipped);
             return;
         }
         // 刚因为点到别处而收起（其实就是在点托盘图标）：这次点击不要再弹出来
-        if (_panels.Any(x => (DateTime.UtcNow - x.LastAutoHiddenAt).TotalMilliseconds < 300)) return;
+        if (_panels.Any(x => (DateTime.UtcNow - x.LastAutoHiddenAt).TotalMilliseconds < 300))
+        {
+            LogSink.Write("[panel] toggle 忽略（刚自动收起 300ms 内）");
+            return;
+        }
         ShowPanel(true);
     }
 
     /// <param name="anchorToCursor">true = 出现在鼠标旁边；false = 停在右下角。</param>
     /// <param name="tab">指定停在面板的哪一页；null = 保持原样。</param>
-    private void ShowPanel(bool anchorToCursor, PanelWindow.Tab? tab = null)
+    /// <param name="verify">true = 700ms 后回看，真弹出来了没有（没出来就自愈重建再弹）。</param>
+    private void ShowPanel(bool anchorToCursor, PanelWindow.Tab? tab = null, bool verify = false)
     {
+        EnsurePanelsAlive("show");
+        LogSink.Write("[panel] show n=" + _panels.Count + " anchor=" + anchorToCursor +
+                      (tab is { } t0 ? " tab=" + t0 : "") + (verify ? " verify" : ""));
         for (int i = 0; i < _panels.Count; i++) ShowPanelOne(_panels[i], anchorToCursor, tab, i);
+        if (verify) _showVerifyAt = Environment.TickCount64 + 700;
     }
 
     /// <summary>
@@ -566,6 +636,25 @@ internal sealed class TrayApp : WinBase
     /// 否则开机全弹出来只看得见一块，底下其实叠着好几块。
     /// </summary>
     private void ShowPanelOne(PanelWindow panel, bool anchorToCursor, PanelWindow.Tab? tab, int index)
+    {
+        if (!panel.IsValid)
+        {
+            // 窗口已经没了：以前这里会一路静默（句柄上什么都做不了，也不报错），
+            // 用户看到的就是「点了没反应」，日志里一个字都没有。
+            LogSink.Write("[panel] 这块面板的窗口已经没了，跳过（" + (panel.Profile?.DisplayName ?? "占位") + "）");
+            return;
+        }
+        try
+        {
+            ShowPanelOneCore(panel, anchorToCursor, tab, index);
+        }
+        catch (Exception ex)
+        {
+            LogSink.Write("[panel] 摆面板失败: " + ex.GetType().Name + ": " + ex.Message);
+        }
+    }
+
+    private void ShowPanelOneCore(PanelWindow panel, bool anchorToCursor, PanelWindow.Tab? tab, int index)
     {
         if (tab is { } wanted) panel.SetTab(wanted);
         var profile = panel.Profile;
@@ -595,6 +684,10 @@ internal sealed class TrayApp : WinBase
                 var r = panel.ScreenRect();
                 SetPanelX(profile, r.Left);
                 SetPanelY(profile, r.Top);
+                // 这条分支以前不打日志：固定面板还没有坐标记录时（比如刚重置过位置）
+                // 走了它也看不出任何痕迹，查起「点了没反应」来一片空白。
+                LogSink.Write("[panel] restore(首次定位) got=" + r.Left + "," + r.Top +
+                              " visible=" + panel.Visible + (profile is null ? "" : " dev=" + profile.Mac));
             }
             return;
         }
@@ -651,8 +744,27 @@ internal sealed class TrayApp : WinBase
 
     private void ShowTrayMenu()
     {
-        if (!Native.GetCursorPos(out var pt)) return;
+        // NOTIFYICON_VERSION_4 下右键会同时来 WM_RBUTTONUP 和 WM_CONTEXTMENU，
+        // 两条都开菜单就会出现「关掉一个紧接着再开一个」。菜单自己开着时也忽略。
+        long now = Environment.TickCount64;
+        if (NativeMenu.IsOpen)
+        {
+            LogSink.Write("[menu] 上一个菜单还开着，忽略这次");
+            return;
+        }
+        if (_menuClosedAt >= 0 && now - _menuClosedAt < 250)
+        {
+            LogSink.Write("[menu] 刚关掉 " + (now - _menuClosedAt) + "ms，忽略重复的右键消息");
+            return;
+        }
+        if (!Native.GetCursorPos(out var pt))
+        {
+            LogSink.Write("[menu] 取鼠标位置失败");
+            return;
+        }
+        LogSink.Write("[menu] show at " + pt.X + "," + pt.Y);
         NativeMenu.Show(Hwnd, BuildMenu(), pt.X, pt.Y);
+        _menuClosedAt = Environment.TickCount64;
     }
 
     private MenuEntry[] BuildMenu()
@@ -816,18 +928,61 @@ internal sealed class TrayApp : WinBase
     /// </summary>
     private void RebuildPanels()
     {
+        int old = _panels.Count;
         foreach (var panel in _panels) { try { panel.Dispose(); } catch { } }
         _panels.Clear();
         _focus = null;
 
-        _hub.Rebuild();
-        foreach (var view in _hub.Views) AddPanel(view.Profile);
-        if (_panels.Count == 0) AddPanel(null);
-        _focus = _panels[0];
+        // 这里每一步都可能抛（设备表坏了、建窗口失败）。以前一抛就留在「车队空了」的状态：
+        // 面板全没了、谁也不会再补，日志里只有一条 [ui] 回调异常。现在逐步兜住，保证最后至少有一块。
+        try { _hub.Rebuild(); }
+        catch (Exception ex) { LogSink.Write("[panel] 重建时刷设备表失败: " + ex.GetType().Name + ": " + ex.Message); }
+        try { foreach (var view in _hub.Views) AddPanel(view.Profile); }
+        catch (Exception ex) { LogSink.Write("[panel] 建面板失败: " + ex.GetType().Name + ": " + ex.Message); }
+        if (_panels.Count == 0)
+        {
+            try { AddPanel(null); }
+            catch (Exception ex) { LogSink.Write("[panel] 占位面板也建不起来: " + ex.GetType().Name + ": " + ex.Message); }
+        }
+        _focus = _panels.Count > 0 ? _panels[0] : null;
 
         if (_panels.Any(x => x.Pinned)) ShowPanel(false);
         RefreshShell();
-        LogSink.Write("[panel] 重建 n=" + _panels.Count);
+        LogSink.Write("[panel] 重建 n=" + _panels.Count + "（原 " + old + "）");
+    }
+
+    /// <summary>
+    /// 车队自愈：只要有面板的窗口已经不在了（或车队空着），就整队重建。
+    /// 真机上的僵尸态就是「_panels 里还挂着对象、HWND 早被销毁」，那种状态下什么都弹不出来。
+    /// </summary>
+    private void EnsurePanelsAlive(string why)
+    {
+        int dead = 0;
+        foreach (var panel in _panels) if (!panel.IsValid) dead++;
+        if (dead == 0 && _panels.Count > 0)
+        {
+            // 队列齐整：顺手把指向死对象的焦点清掉
+            if (_focus is { } f && !f.IsValid) _focus = _panels[0];
+            return;
+        }
+        LogSink.Write("[panel] 自愈(" + why + ")：车队 n=" + _panels.Count + " 死=" + dead + " -> 重建");
+        try { RebuildPanels(); }
+        catch (Exception ex) { LogSink.Write("[panel] 自愈失败: " + ex.GetType().Name + ": " + ex.Message); }
+    }
+
+    /// <summary>--panel-zombie 诊断用：把面板窗口偷偷销毁，模拟真机上出现过的那次僵尸态。
+    /// 必须在 UI 线程上做（DestroyWindow 跨线程销毁窗口会把这个线程的消息处理搅死）。</summary>
+    public void KillPanelsForTest()
+    {
+        _ui.Post(_ =>
+        {
+            int n = 0;
+            foreach (var panel in _panels)
+            {
+                try { if (panel.KillForTest()) n++; } catch { }
+            }
+            LogSink.Write("[panel] 诊断：已销毁 " + n + " 块面板窗口（模拟僵尸态，等自愈）");
+        }, null);
     }
 
     /// <summary>把某块面板设为焦点并弹到最前。</summary>

@@ -28,6 +28,21 @@ internal static class Program
     private static bool Has(string[] args, string flag) =>
         args.Any(a => a.Equals(flag, StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>诊断用：<c>--instance-tag=abc</c> 把单实例互斥体和唤醒事件都换个后缀。
+    /// 有了它，真机上正跑着的那份不会被碰到，也能完整演练
+    /// 「第二个实例让位 → 第一个实例弹出面板」这条路。</summary>
+    private static string InstanceTag(string[] args)
+    {
+        const string prefix = "--instance-tag=";
+        foreach (var a in args)
+        {
+            if (!a.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
+            var tag = a.Substring(prefix.Length).Trim('"', ' ');
+            if (tag.Length > 0) return "." + tag;
+        }
+        return "";
+    }
+
     /// <summary>自查图的落地目录。<c>--out=&lt;目录&gt;</c> 优先（CI 和 tools/check-ui.ps1 用它往临时目录里写）；
     /// 否则从 exe 往上找仓库根（有 CHANGELOG.md 的那层）再进 docs —— exe 在 bin\Release\... 下也能找到。
     /// 都找不到才退到 %LOCALAPPDATA%\CuktechTray\probe，免得往只读目录里写。</summary>
@@ -67,6 +82,8 @@ internal static class Program
         a.Equals("--update-selftest", StringComparison.OrdinalIgnoreCase) ||
         a.Equals("--install-selftest", StringComparison.OrdinalIgnoreCase) ||
         a.Equals("--multi-selftest", StringComparison.OrdinalIgnoreCase) ||
+        a.Equals("--panel-zombie", StringComparison.OrdinalIgnoreCase) ||
+        a.StartsWith("--instance-tag", StringComparison.OrdinalIgnoreCase) ||
         a.StartsWith("--render", StringComparison.OrdinalIgnoreCase) ||
         a.StartsWith("--countdown-probe", StringComparison.OrdinalIgnoreCase) ||
         a.StartsWith("--port-switch-poll", StringComparison.OrdinalIgnoreCase) ||
@@ -149,16 +166,21 @@ internal static class Program
         // 正常启动绝不要加：它会让两个实例同时抢蓝牙。
         if (!Has(args, "--standalone"))
         {
-            _single = new Mutex(initiallyOwned: true, MutexName, out bool isNew);
+            _single = new Mutex(initiallyOwned: true, MutexName + InstanceTag(args), out bool isNew);
             if (!isNew)
             {
-                // 已经在跑了：让那个实例把面板弹出来，自己安静退出
+                // 已经在跑了：让那个实例把面板弹出来，自己安静退出。
+                // 这一步以前是彻底静默的，出了「双击 exe 没反应」只能靠猜，所以两个分支都留一行日志。
                 try
                 {
-                    using var ev = EventWaitHandle.OpenExisting(ShowEventName);
+                    using var ev = EventWaitHandle.OpenExisting(ShowEventName + InstanceTag(args));
                     ev.Set();
+                    LogSink.Write("[start] 已有实例在跑：已请求它把面板弹出来");
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    LogSink.Write("[start] 已有实例在跑，但通知它失败: " + ex.GetType().Name + " " + ex.Message);
+                }
                 return 0;
             }
         }
@@ -166,7 +188,7 @@ internal static class Program
         // 诊断模式连这个也不建：真机那份在跑时，低权限进程连同名事件都打不开
         EventWaitHandle? showEvent = Has(args, "--standalone")
             ? null
-            : new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName);
+            : new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName + InstanceTag(args));
 
         // 上一次更新留下的 .download / .old 顺手清掉（有残留就说明刚更新过）
         Updater.CleanupStale();
@@ -580,6 +602,21 @@ internal static class Program
         bool openControl = Has(args, "--control");
 
         var app = new TrayApp(settings, showOnStart, ui, openControl);
+
+        // --panel-zombie（诊断用）：6 秒后把面板窗口偷偷销毁，模拟真机上那次
+        // 「进程还活着、面板没了、点开毫无反应」的僵尸态，用来验证自愈确实修得回来。
+        if (Has(args, "--panel-zombie"))
+        {
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(6000);
+                app.KillPanelsForTest();
+                // 再隔 300ms 走一遍「用户又双击了一次 exe」那条路：验证请求拉起也能自愈
+                await Task.Delay(300);
+                LogSink.Write("[panel] 诊断：模拟双击 exe 请求拉起");
+                app.RequestShow();
+            });
+        }
 
         // 用户又双击了一次 exe：把面板弹出来
         var waiter = new Thread(() =>
