@@ -455,7 +455,7 @@ internal sealed class TrayApp : WinBase
     /// 单台「32.2W」；多台「20.1/32.2W」；掉线的写 --；四台起只留前三台再加一个省略号。
     /// </summary>
     internal static string ComposeWidgetLabel(IReadOnlyList<(bool Connected, double Watts)> list, out bool anyConnected)
-        => WidgetLabel.Compose(list, out anyConnected);
+        => global::CuktechTray.WidgetLabel.Compose(list, out anyConnected);
 
     private string StatusLine()
     {

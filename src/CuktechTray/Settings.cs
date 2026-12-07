@@ -269,7 +269,7 @@ internal sealed class Settings
     /// 自测把配置指到临时文件，避免 --selftest 把用户的 settings.json 盖掉。
     /// 正常运行留 null。
     /// </summary>
-    internal static string? FilePathOverride;
+    internal static string? FilePathOverride { get; set; }
 
     /// <summary>
     /// 配置文件的落点。优先跟 exe 同目录（便携模式，拷走就带走配置）；
