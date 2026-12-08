@@ -4,6 +4,75 @@ This project first ran on just one of my own machines and was later put on GitHu
 what follows is organized by "what was done" rather than by release; the version numbers just
 kept climbing so they line up with the file versions inside the installers.
 
+## 0.6.3 — 2026-12-08
+
+Three things landed together: **Windows and macOS were fixed against the two review reports on GitHub**, **the power panel can now
+tuck itself into an edge ball** (PR #12), and **Linux 0.1.0 ships in the same release**. Each platform keeps its own number:
+Windows 0.6.3, macOS 0.2.2, Linux 0.1.0.
+
+### Windows 0.6.3
+
+Two findings from the review (issue #11, based on 0.6.2) could actually hurt users:
+
+- **A scheduled shut-off re-opened ports the user had closed** (high): `HubTimerSink.ApplyAsync` used the cached `PortSwitch`
+  (default `0x0F`), computed `mask & ~bit` and wrote the whole mask back, so a stale cache meant "close one port, open the other three".
+  Single-port rules now go through `SetPortEnabledAsync`, a read-modify-write done on the device; "all ports off" writes `0x00`.
+  The timer no longer reads the cache at all.
+- **A failed write counted as success** (high): `TimerService.Fire` recorded `LastFireUnix`, deleted one-shot rules and saved
+  *before* writing, so one BLE hiccup lost the rule forever. It now tries up to 3 times (3 s apart) and **only book-keeps after a
+  successful write**. On three failures a one-shot rule stays in place and retries with a 30 s backoff; a repeating rule is marked
+  as already fired for today; a rule that cannot reach the device for 5 minutes is dropped.
+
+Medium findings:
+
+- **`dev_key` is no longer written to the log** on Windows or macOS — only the key length and the HMAC result remain
+- **Credentials no longer sit in clear text next to the exe**: `session.json` (user_id / ssecurity / service_token) moved to
+  `%LOCALAPPDATA%\CuktechTray\` and the old file is migrated by modification time; `settings.json`, `session.json` and `logs\`
+  now carry an ACL for the current user only; `Settings.Save()` is an atomic write (`.tmp` + `File.Move`) that tightens the ACL
+  afterwards, so `logs/app.log` is safe to share
+- **Three self-heal edge cases**: the 700 ms look-back only asked "is any panel visible", so a panel the user had just collapsed was
+  treated as "never appeared" and forced open again; it now distinguishes a dead window (rebuild, at most 2 times) from live windows
+  that are simply hidden (no forced re-show). A second instance used to exit silently in the window between taking the mutex and
+  creating the wake-up event; the event is now created first, the hand-off retries it for 2 s, and when nothing answers the process
+  starts as an independent instance and says so in the log. After picking a menu item the foreground is handed back to the previous window
+- **Tray menu**: the left button opens the menu too (it used to be right-only). The first, bold item is "Show power panel", followed by
+  "Show control page" and "Collapse panels (edge ones shrink to the ball)". Left, right and double clicks only ever open one menu, and
+  repeats within 250 ms are ignored. `&` is escaped everywhere (otherwise "C1 & C2" becomes a keyboard mnemonic), long labels are
+  truncated, leading/trailing separators are skipped, and each submenu computes its own default item (they shared the outer variable,
+  so the bold mark landed on the wrong row). The menu owner is the 1x1 host window; a window that was never `ShowWindow`'d makes
+  `SetForegroundWindow` a no-op, which is why the menu "stuck open" — the host now lives off-screen in a visible state with
+  `WS_EX_TOOLWINDOW`, so no taskbar button appears
+
+New feature (PR #12):
+
+- **The power panel can tuck into an edge ball**: drop it on a screen edge and it shrinks into a 70x70 logical-pixel ball; click to
+  expand. All four edges work and multi-monitor layouts use each monitor's work area (negative coordinates are covered by unit tests).
+  The review fixed four high-severity bugs here: a panel leaving its edge after a DPI change, a ball that could not be dragged and
+  never switched edges, the tray "collapse" turning an expanded edge panel into `SW_HIDE` (no ball, no panel), and a pinned panel
+  being tucked into a ball (pinned means pinned). UI checks gained five new baseline images
+  (`tmp-dock-ball-{left,right,top,bottom}-x125.png`, `tmp-dock-expanded-x125.png`).
+
+### macOS 0.2.2
+
+Seven items from issue #10 (the macOS 0.2.1 review):
+
+- **(High) after a device had been paired, the app could adopt a different FE95 nearby**: whenever a saved `peripheralId` was not in
+  the connected list and exactly one FE95 was connected, it adopted that one *and* wrote its UUID into `config.json`. Now a saved id
+  is the only candidate, and when it is absent the app scans and matches by MAC; **the identity is persisted only after authentication
+  succeeds** (`confirmPeripheralIdentity()`)
+- Timer rules follow the device after re-pairing (they used to keep the old MAC and never fire)
+- The wizard now awaits the old session shutting down (5 s cap) before booting the new one, so two `CBCentralManager`s no longer fight
+  over the same peripheral
+- All CoreBluetooth calls go through the serial queue that owns the central
+- "Check for updates" skips pre-releases and only accepts https URLs on GitHub domains
+- Re-opening the app while the settings/timers/about window is visible brings that window forward instead of stacking a panel on it
+- `config.json` is created with mode 0600; `tray.log` no longer contains `dev_key`
+
+### Linux 0.1.0 (first release that ships with the others)
+
+See the 2026-12-07 section below. From this version on all three platforms ship together: `CuktechTray-<version>-win.exe`,
+`CuktechTray-0.2.2-mac.zip`, `CuktechTray-0.1.0-linux-x64.tar.gz` (the Linux updater only accepts `-linux-x64.tar.gz`).
+
 ## 0.6.2 — 2026-12-07
 
 A day of real-machine use of 0.6.1 turned up three states that all looked like "the app is dead". This round fixes what the logs could pin down:

@@ -37,7 +37,7 @@ Click the tray icon (or the digits) and the panel opens with voltage / current /
 > daily repeats and "all ports" are executed locally), and the **privacy notice you must accept on first launch**
 > (same as Windows).
 > The Bluetooth code is fully independent of the UI and its tests run on Linux. macOS has its own version line starting at
-> **0.1.0** instead of following Windows 0.5.x — it is **0.2.0** right now.
+> **0.1.0** instead of following Windows 0.5.x — it is **0.2.2** right now.
 >
 > 🐧 **The Linux build lives in [`linux/`](linux/README.md)**. It runs the same protocol and the same polling loop as
 > Windows (`DeviceClient`); Bluetooth goes through BlueZ. The watt digits sit on a small draggable desktop pill

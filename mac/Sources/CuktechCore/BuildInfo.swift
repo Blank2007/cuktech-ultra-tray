@@ -38,6 +38,14 @@ public enum BuildInfo {
     ///        只发 reopen 事件，而 0.2.0 及以前没实现 applicationShouldHandleReopen，事件被直接丢掉。
     ///        现在转给 TrayController.handleReopen()：按状态栏图标位置把面板摆出来并激活 app；
     ///        配对向导开着时只把向导提到前面，不叠面板。
-    public static let version = "0.2.1"
+    /// 0.2.2：按 issue #10（2026-12-08 代码审查）修七项——
+    ///        ① 保存过 peripheralId 但不在已连接列表时不再「已知只有一台就接管」，改为扫描按 MAC 核对，
+    ///        且只有认证成功才把 UUID 写进 config.json；
+    ///        ② dev_key 不再写进 tray.log；③ 重新配对后定时规则跟着迁到新 MAC；
+    ///        ④ 向导完成时先 await 旧会话停干净再起新会话；⑤ CoreBluetooth 调用统一回到创建 central 的串行队列；
+    ///        ⑥ 检查更新跳过 prerelease，下载地址只认 https + GitHub 域名；
+    ///        ⑦ reopen 在设置/定时/关于窗口可见时只把那个窗口提到前面（返回值改成 Bool）；
+    ///        另把 config.json 权限收紧到 0600。
+    public static let version = "0.2.2"
     public static let channel = "mac"
 }

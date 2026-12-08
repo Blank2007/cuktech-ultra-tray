@@ -110,7 +110,8 @@ WinForms 壳当作 0.3.3 的归档，不再跟进（共性代码除外）。
 
 ## 发版与推送（SOP）
 
-用户 2026-11-23 定的标准：**Release 只挂一个 exe**。以后按这份走，不用再问「要不要发 zip」。
+用户 2026-11-23 定的标准是 **Windows 的 Release 只挂一个 exe**；2026-12-08 起三平台一起发，所以一份 Release 里挂三份产物：
+`-win.exe`（手动传）、`-mac.zip`（CI 传）、`-linux-x64.tar.gz`（CI 传）。以后按这份走，不用再问「要不要发 zip」。
 
 1. 改版本号：`src/CuktechTrayAot/CuktechTrayAot.csproj` 的 `<Version>`（0.4.0 起只维护 AOT 版）。
 2. 构建：`powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -Aot -Publish`。
@@ -142,9 +143,12 @@ WinForms 壳当作 0.3.3 的归档，不再跟进（共性代码除外）。
    跟他另一个仓库 DroidExtend 的 `DroidExtend 2.4.5` 一个样式；release 稿的 H1 留给人看，不搬到标题上），
    `body` 用 release 稿但**删掉开头那句「这份是发 GitHub Release 用的正文草稿」引用行**。
 9. 上传 `CuktechTray-<版本>-win.exe`（`POST https://uploads.github.com/…/releases/<id>/assets?name=…`）。
-   macOS 那份 `CuktechTray-<版本>-mac.zip` **由 CI 自己传**：`.github/workflows/macos.yml` 里 tag 以 `v` 开头的 run
-   会跑 `release-asset` job（`bash mac/scripts/package.sh dist` → `gh release upload <tag> dist/CuktechTray-*-mac.zip --clobber`），
-   所以 tag 要跟 Windows 一起推、版本号保持一致。CI 排队久的话，本地也能跑同样的 `package.sh` 手动传。
+   **macOS 与 Linux 的两份由 CI 自己传**（2026-12-08 起三平台一起发）：
+   * `.github/workflows/macos.yml` 的 `release-asset` job：`bash mac/scripts/package.sh dist` → `gh release upload <tag> dist/CuktechTray-*-mac.zip --clobber`；
+   * `.github/workflows/linux.yml` 的 `release-asset job`：下载 `linux` job 的 `CuktechTray-linux-x64` artifact → `gh release upload <tag> dist/CuktechTray-*-linux-x64.tar.gz --clobber`。
+   这两个 job 都是 `if: startsWith(github.ref, 'refs/tags/v')`，但**两个 workflow 都没有 tag 触发器**（push 同时写 paths 与 tags 会冲突），
+   所以 tag 推上去之后要手动 `gh workflow run macos.yml --ref v<版本>` 与 `gh workflow run linux.yml --ref v<版本>`，
+   `GITHUB_REF` 就是 `refs/tags/v<版本>`，条件才成立。CI 排队久的话，本地也能跑同样的 `package.sh` / `linux/build.sh` 手动传。
 
 10. **beta 转正式版要额外显式挪 Latest**（2026-12-01 踩过）：用 API 建 Release 时以 `prerelease: true` 建的，
     之后只 PATCH `{"prerelease": false}` 只改那个角标，**不会**把仓库的「Latest / 最新发行版」挪过来
@@ -158,6 +162,7 @@ WinForms 壳当作 0.3.3 的归档，不再跟进（共性代码除外）。
 * **Windows 那份不传 zip 包、不传 `SHA256SUMS.txt`**，正文里也不要列这些不存在的文件。用户的判断是「没必要」：
   zip 只是把仓库里已有的 README/CHANGELOG 再打一遍包（4.8 MB），哈希在正文和资产页都能看。
   例外是 macOS：`.app` 是目录，必须打成 `zip` 才能下载（`zip -qryX`，`-X` 去掉 `__MACOSX`），这份 zip 是唯一分发形态，要传。
+  Linux 的 tarball（`CuktechTray-<版本>-linux-x64.tar.gz`，自包含、不用装 .NET）是它唯一分发形态，也要传。
 * **不留 draft Release**。曾经留过一个 `v0.4.0` 草稿，连 tag 都指在 0.3.3 的 commit 上，2026-11-23 已删。
 * 不把 `dist\settings.json`（含真实 MAC 与 token）、`logs\`、`dist\` 提交进仓库；打 tag 前 `git status` 必须是干净的。
 * `--render*` / `--font-probe` 这类自查开关可以随版本发出去，但不要写进「功能」段落当卖点。
