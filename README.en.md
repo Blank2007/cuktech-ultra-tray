@@ -9,6 +9,7 @@
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6.svg" alt="Platform: Windows 10 / 11">
+  <img src="https://img.shields.io/badge/Platform-Linux%20x64-FCC624.svg" alt="Platform: Linux x64">
   <img src="https://img.shields.io/badge/.NET-8-512BD4.svg" alt=".NET 8">
   <a href="https://github.com/Blank2007/cuktech-ultra-tray/releases/latest"><img src="https://img.shields.io/github/v/release/Blank2007/cuktech-ultra-tray" alt="Latest release"></a>
 </p>
@@ -37,6 +38,11 @@ Click the tray icon (or the digits) and the panel opens with voltage / current /
 > (same as Windows).
 > The Bluetooth code is fully independent of the UI and its tests run on Linux. macOS has its own version line starting at
 > **0.1.0** instead of following Windows 0.5.x — it is **0.2.0** right now.
+>
+> 🐧 **The Linux build lives in [`linux/`](linux/README.md)**. It runs the same protocol and the same polling loop as
+> Windows (`DeviceClient`); Bluetooth goes through BlueZ. The watt digits sit on a small draggable desktop pill
+> (Linux trays are square and cannot hold `65.0W`), and the tray icon is a bolt whose colour follows the power band.
+> Its version line starts at **0.1.0**. Unpack `CuktechTray-<version>-linux-x64.tar.gz` and run it; no .NET install.
 
 ![macOS pairing wizard](docs/mac-wizard.png)
 

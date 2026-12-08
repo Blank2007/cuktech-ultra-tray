@@ -329,14 +329,14 @@ internal static class MultiDeviceSelfTest
         Check("token 不对不算配好", !broken.IsComplete);
 
         // 7) 任务栏那串的拼法（/ 分隔、掉线写 --、四台起留省略号）
-        Check("单台 32.2W", TrayApp.ComposeWidgetLabel(new[] { (true, 32.2) }, out _) == "32.2W");
-        Check("单台没连写 --", TrayApp.ComposeWidgetLabel(new[] { (false, 0.0) }, out _) == "--");
-        Check("两台 20.1/32.2W", TrayApp.ComposeWidgetLabel(new[] { (true, 20.1), (true, 32.2) }, out _) == "20.1/32.2W");
-        Check("掉线那台写 --", TrayApp.ComposeWidgetLabel(new[] { (true, 20.1), (false, 0.0) }, out _) == "20.1/--W");
-        Check("都没连是 --/--W", TrayApp.ComposeWidgetLabel(new[] { (false, 0.0), (false, 0.0) }, out bool noneOn) == "--/--W" && !noneOn);
-        Check("三台全写", TrayApp.ComposeWidgetLabel(new[] { (true, 1.0), (true, 2.0), (true, 3.0) }, out _) == "1.0/2.0/3.0W");
+        Check("单台 32.2W", WidgetLabel.Compose(new[] { (true, 32.2) }, out _) == "32.2W");
+        Check("单台没连写 --", WidgetLabel.Compose(new[] { (false, 0.0) }, out _) == "--");
+        Check("两台 20.1/32.2W", WidgetLabel.Compose(new[] { (true, 20.1), (true, 32.2) }, out _) == "20.1/32.2W");
+        Check("掉线那台写 --", WidgetLabel.Compose(new[] { (true, 20.1), (false, 0.0) }, out _) == "20.1/--W");
+        Check("都没连是 --/--W", WidgetLabel.Compose(new[] { (false, 0.0), (false, 0.0) }, out bool noneOn) == "--/--W" && !noneOn);
+        Check("三台全写", WidgetLabel.Compose(new[] { (true, 1.0), (true, 2.0), (true, 3.0) }, out _) == "1.0/2.0/3.0W");
         Check("四台留省略号",
-            TrayApp.ComposeWidgetLabel(new[] { (true, 1.0), (true, 2.0), (true, 3.0), (true, 4.0) }, out _) == "1.0/2.0/3.0/…W");
+            WidgetLabel.Compose(new[] { (true, 1.0), (true, 2.0), (true, 3.0), (true, 4.0) }, out _) == "1.0/2.0/3.0/…W");
 
         Check("贴边几何", EdgeDock.SelfCheck(out var dockReport));
         if (dockReport.Length > 0 && dockReport != "ok")

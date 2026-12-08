@@ -23,6 +23,19 @@ public interface IMibleLink
     Task UnsubscribeAsync(MibleChannel channel, CancellationToken ct = default);
 }
 
+/// <summary>
+/// 一条已经连上的 GATT 传输。Windows 的 WinRT 和 Linux 的 BlueZ 都实现它，
+/// 轮询循环只依赖这一层，不再直接引用平台蓝牙 API。
+/// </summary>
+public interface IMibleTransport : IMibleLink, IAsyncDisposable
+{
+    event Action<MibleChannel, byte[]>? BytesReceived;
+    event Action? Disconnected;
+
+    /// <summary>按 16 位 UUID 读特征（固件版本是 0x0004）。没有这颗特征时返回 null。</summary>
+    Task<byte[]?> ReadShortAsync(ushort shortUuid, CancellationToken ct = default);
+}
+
 /// <summary>每个通道一个无界通知队列，带超时的异步读取。</summary>
 internal sealed class NotifyQueue
 {

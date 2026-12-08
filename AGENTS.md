@@ -162,6 +162,17 @@ WinForms 壳当作 0.3.3 的归档，不再跟进（共性代码除外）。
 * 不把 `dist\settings.json`（含真实 MAC 与 token）、`logs\`、`dist\` 提交进仓库；打 tag 前 `git status` 必须是干净的。
 * `--render*` / `--font-probe` 这类自查开关可以随版本发出去，但不要写进「功能」段落当卖点。
 
+## Linux 版（0.1.0 起，版本号自己算）
+
+源码在 `src/CuktechTrayLinux/`，构建 `linux/build.sh`，说明 `linux/README.md`。
+协议和 `DeviceClient` 的轮询跟 Windows 共用。`DeviceClient.OpenTransportAsync` 是 partial：
+Windows 的实现在 `src/CuktechTray/DeviceClient.Win.cs`（WinRT），Linux 的在
+`src/CuktechTrayLinux/DeviceClient.Linux.cs`（BlueZ）。别把 `WinRtMibleLink` 再写回 `DeviceClient.cs`，
+那份文件要能同时编进两边。
+
+界面改动只动 `src/CuktechTrayLinux/`。桌面功率条是 Windows 任务栏数字的对应物（托盘图标装不下「65.0W」）。
+`settings.json` 新增字段必须有默认值。检查更新只许挑 `CuktechTray-*-linux-x64.tar.gz`，不许下 Windows 的 exe。
+
 ## 代码地图
 
 | 想改什么 | 去哪儿 |
@@ -188,6 +199,9 @@ WinForms 壳当作 0.3.3 的归档，不再跟进（共性代码除外）。
 | AOT 版：自动更新（下载 / 校验 / 替换 / 助手） | `src/CuktechTrayAot/Updater.cs` |
 | 查最新版本、挑哪个资产、走代理还是直连 | `src/CuktechTray/UpdateCheck.cs`（`RunAsync` / `PickAsset` / `Proxy`） |
 | 「检查更新」点下去之后的三条岔路 | `src/CuktechTrayAot/TrayApp.cs`（`AfterUpdateCheck` / `StartUpdate` / `AfterUpdateDownloaded`） |
+| Linux：界面 / 托盘 / 功率条 / 安装 | `src/CuktechTrayLinux/`（`LinuxHost.cs`、`PanelWindow.cs`、`PillWindow.cs`） |
+| Linux：BlueZ 传输 | `src/CuktechTrayLinux/BlueZMibleLink.cs`、`BlueZBus.cs` |
+| Linux：打包 | `linux/build.sh`、`.github/workflows/linux.yml` |
 
 ## 验证界面时的注意事项（都是真踩过的）
 
