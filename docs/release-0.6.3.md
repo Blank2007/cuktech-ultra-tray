@@ -84,8 +84,8 @@
 | 文件 | 大小 | 说明 |
 | --- | --- | --- |
 | `CuktechTray-0.6.3-win.exe` | **11.2 MB**（11,728,896 字节） | Windows：绿色版 + 安装器二合一 |
-| `CuktechTray-0.2.2-mac.zip` | 见资产页 | macOS：0.2.2 的 .app（universal，Apple Silicon 与 Intel 都跑） |
-| `CuktechTray-0.1.0-linux-x64.tar.gz` | 见资产页 | Linux：0.1.0 自包含 x64 包（不用装 .NET） |
+| `CuktechTray-0.2.2-mac.zip` | **1.88 MB**（1,968,611 字节） | macOS：0.2.2 的 .app（universal，Apple Silicon 与 Intel 都跑） |
+| `CuktechTray-0.1.0-linux-x64.tar.gz` | **39.3 MB**（41,256,012 字节） | Linux：0.1.0 自包含 x64 包（不用装 .NET） |
 
 ## 校验
 
@@ -96,7 +96,17 @@
 SHA256 0D1DA3A635840075188F1BDBDA0B3FB18CA6F2C335ABFD2B5960555879DEA66E
 ```
 
-macOS 的 zip 与 Linux 的 tar.gz 由 CI 打包上传，哈希见资产页。
+```
+File   CuktechTray-0.2.2-mac.zip
+Size   1,968,611 bytes
+SHA256 CAF0E2AEFC62AB766E1AF27D94C9EC9619A5023C9ED266BB89F0DC218C70ACD9
+
+File   CuktechTray-0.1.0-linux-x64.tar.gz
+Size   41,256,012 bytes
+SHA256 264EEAB0DA97D3AF314DBEBAC36535F423B483DBEC8F50257DAE3004272F8A19
+```
+
+三份产物的哈希都是从 Release 页面下载回来实测的。
 
 ## 系统要求
 

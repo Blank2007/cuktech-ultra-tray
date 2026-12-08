@@ -94,8 +94,8 @@ BlueZ. The updater only accepts `-linux-x64.tar.gz`.
 | File | Size | Notes |
 | --- | --- | --- |
 | `CuktechTray-0.6.3-win.exe` | **11.2 MB** (11,728,896 bytes) | Windows: portable build and installer in one file |
-| `CuktechTray-0.2.2-mac.zip` | see the assets list | macOS: the 0.2.2 .app (universal, Apple Silicon and Intel) |
-| `CuktechTray-0.1.0-linux-x64.tar.gz` | see the assets list | Linux: self-contained 0.1.0 x64 bundle (no .NET needed) |
+| `CuktechTray-0.2.2-mac.zip` | **1.88 MB** (1,968,611 bytes) | macOS: the 0.2.2 .app (universal, Apple Silicon and Intel) |
+| `CuktechTray-0.1.0-linux-x64.tar.gz` | **39.3 MB** (41,256,012 bytes) | Linux: self-contained 0.1.0 x64 bundle (no .NET needed) |
 
 ## Checksums
 
@@ -106,7 +106,17 @@ Version 0.6.3.0
 SHA256 0D1DA3A635840075188F1BDBDA0B3FB18CA6F2C335ABFD2B5960555879DEA66E
 ```
 
-The macOS zip and the Linux tarball are built and uploaded by CI; their checksums are in the assets list.
+```
+File   CuktechTray-0.2.2-mac.zip
+Size   1,968,611 bytes
+SHA256 CAF0E2AEFC62AB766E1AF27D94C9EC9619A5023C9ED266BB89F0DC218C70ACD9
+
+File   CuktechTray-0.1.0-linux-x64.tar.gz
+Size   41,256,012 bytes
+SHA256 264EEAB0DA97D3AF314DBEBAC36535F423B483DBEC8F50257DAE3004272F8A19
+```
+
+All three checksums were measured by downloading the assets back from this release page.
 
 ## Requirements
 
