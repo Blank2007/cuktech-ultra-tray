@@ -60,6 +60,8 @@ jobs:
 
   # tag 以 v 开头的 run（通常是手动 `gh workflow run linux.yml --ref v<版本>`）
   # 把打好的 tar.gz 挂到同名 Release 上；mac 那边 .github/workflows/macos.yml 也是这个套路。
+  # 这个 job 故意不 checkout（只下 artifact），所以 gh 推不出当前仓库，必须显式给 --repo，
+  # 否则报 `failed to run git: fatal: not a git repository`。
   release-asset:
     name: release asset (linux tarball)
     if: startsWith(github.ref, 'refs/tags/v')
@@ -77,4 +79,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -l dist
-          gh release upload "${GITHUB_REF_NAME}" dist/CuktechTray-*-linux-x64.tar.gz --clobber
+          gh release upload "${GITHUB_REF_NAME}" dist/CuktechTray-*-linux-x64.tar.gz --repo "${GITHUB_REPOSITORY}" --clobber

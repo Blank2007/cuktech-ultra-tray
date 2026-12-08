@@ -61,6 +61,10 @@
 内容见下面 12-07 那一节。这一版起三平台一起发：`CuktechTray-<版本>-win.exe`、`CuktechTray-0.2.2-mac.zip`、
 `CuktechTray-0.1.0-linux-x64.tar.gz`（Linux 的更新检查只挑 `-linux-x64.tar.gz`）。
 
+合进来之后 Linux CI 一度编不过：`src/CuktechTrayAot/DeviceHub.cs` 被 Linux 工程链接编译，而它里面
+新加的那行贴边自测引用了只存在于 AOT 版的 `EdgeDock`（`error CS0103`）。现在用 `#if WINDOWS` 圈起来，
+Linux 那侧的自测文案也不再提「贴边」。
+
 ## 0.6.2 — 2026-12-07
 
 真机上跑了一天的 0.6.1 出现过三种「看起来像死了」的状态，这一轮按日志把能修的都修了：

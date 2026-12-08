@@ -73,6 +73,10 @@ Seven items from issue #10 (the macOS 0.2.1 review):
 See the 2026-12-07 section below. From this version on all three platforms ship together: `CuktechTray-<version>-win.exe`,
 `CuktechTray-0.2.2-mac.zip`, `CuktechTray-0.1.0-linux-x64.tar.gz` (the Linux updater only accepts `-linux-x64.tar.gz`).
 
+Right after the merge the Linux build failed: `src/CuktechTrayAot/DeviceHub.cs` is compiled into the Linux project, and the new
+edge-dock assertion it gained referenced `EdgeDock`, which only exists in the AOT build (`error CS0103`). It is now wrapped in
+`#if WINDOWS`, and the Linux self-test message no longer mentions docking.
+
 ## 0.6.2 — 2026-12-07
 
 A day of real-machine use of 0.6.1 turned up three states that all looked like "the app is dead". This round fixes what the logs could pin down:

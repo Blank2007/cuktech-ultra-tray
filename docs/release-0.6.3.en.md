@@ -103,7 +103,7 @@ BlueZ. The updater only accepts `-linux-x64.tar.gz`.
 File   CuktechTray-0.6.3-win.exe  (the local build is called CuktechTray.exe, same file)
 Size   11,728,896 bytes
 Version 0.6.3.0
-SHA256 7A8AD07CAD05E1B3BB4422B39AC31CF647675EFBBE7399A12F51B15EF5E55FAF
+SHA256 0D1DA3A635840075188F1BDBDA0B3FB18CA6F2C335ABFD2B5960555879DEA66E
 ```
 
 The macOS zip and the Linux tarball are built and uploaded by CI; their checksums are in the assets list.
