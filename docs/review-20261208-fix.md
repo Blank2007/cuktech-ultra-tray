@@ -2,7 +2,8 @@
 
 - 基准提交：`a222550`（v0.6.2 / macOS 0.2.1）
 - 修复分支：`fix/review-20261208`；`ff89f91` 为 PR #12 的 head `3f728f1` 的 cherry-pick，本次修复提交 `f21940c`
-- 范围：`src/**`（Windows AOT / 共享核心）+ `mac/**`；**未改 Linux 相关代码**，未合并 `main`，未发版
+- 范围：`src/**`（Windows AOT / 共享核心）+ `mac/**`；Linux 代码未改（只是把它合了进来）
+- 后续（2026-12-08 晚）：按用户指示合入 PR #9、把三平台一起发成 **v0.6.3**（Windows 0.6.3 / macOS 0.2.2 / Linux 0.1.0），本节末尾记了两处合并时才暴露的问题
 - 审查来源：[issue #10](https://github.com/Blank2007/cuktech-ultra-tray/issues/10)（macOS 0.2.1）、[issue #11](https://github.com/Blank2007/cuktech-ultra-tray/issues/11)（Windows 0.6.2 + 托盘菜单、PR #12）
 
 ## 验证结论
@@ -137,6 +138,11 @@ PR #12 的 diff 已 cherry-pick 进本分支（`ff89f91`），审查发现的 4 
 - **L3（收起箭头命中区基线）**：要给 `--probe-hits` 增加「贴边展开」档并刷新 `hits.txt`，与本次修复无耦合，建议单独 PR。
 - **L5（浮球在全屏应用上方常驻）**：需要新增「检测全屏窗口并临时隐藏」的功能，属于产品取舍，不是缺陷修复。
 - **把 `_verifyTargets` 精确记录**（审查 M3 的建议写法）：当前实现按「有没有死窗口」判断，已覆盖用户场景；多设备下要弹的目标就是全部面板，精确记录收益小于复杂度。
+
+## 六点五、合并 PR #9 之后才暴露的两处
+
+1. **Linux 构建挂掉**：`src/CuktechTrayAot/DeviceHub.cs` 被 `src/CuktechTrayLinux/CuktechTrayLinux.csproj` 用 `Compile Include` 链接，而 PR #12 在它的 `MultiSelfTest` 里加了 `EdgeDock.SelfCheck(...)`；`EdgeDock.cs` 只在 AOT 工程里，Linux 的 `net8.0` 没有 `WINDOWS` 符号所以直接 `error CS0103`。改为 `#if WINDOWS` 圈住那段断言（Linux 侧自测文案也不再提「贴边」）。教训：**共享源码里不能直接引用只属于某一端的类型**。
+2. **`linux.yml` 的 `release-asset` job 传不上资产**：这个 job 只 `download-artifact`、没有 `checkout`，`gh release upload <tag>` 靠 git remote 推断仓库，于是报 `failed to run git: fatal: not a git repository` 退出 1。命令里补 `--repo "${GITHUB_REPOSITORY}"` 后通过。
 
 ## 七、复现/验证命令
 
