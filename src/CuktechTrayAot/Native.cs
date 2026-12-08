@@ -404,9 +404,12 @@ internal static class Native
     // ---- 会话通知（锁屏 / 切换用户） ----
     internal const int NOTIFY_FOR_THIS_SESSION = 0;
     internal const uint WM_WTSSESSION_CHANGE = 0x02B1;
-    internal const int WTS_SESSION_LOCK = 0x7;
+    internal const int WTS_CONSOLE_CONNECT = 0x1;
     internal const int WTS_CONSOLE_DISCONNECT = 0x2;
+    internal const int WTS_REMOTE_CONNECT = 0x3;
     internal const int WTS_REMOTE_DISCONNECT = 0x4;
+    internal const int WTS_SESSION_LOCK = 0x7;
+    internal const int WTS_SESSION_UNLOCK = 0x8;
 
     [DllImport("wtsapi32.dll", SetLastError = true)]
     internal static extern bool WTSRegisterSessionNotification(IntPtr hWnd, int flags);

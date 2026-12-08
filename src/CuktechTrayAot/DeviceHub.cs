@@ -279,6 +279,8 @@ internal static class MultiDeviceSelfTest
             PanelX = 120,
             PanelY = 240,
             PanelAlwaysOnTop = true,
+            PanelDock = "left",
+            PanelCollapsed = true,
             ChartSeconds = 300,
         };
         Check("老配置迁移前就算配好", old.IsComplete);
@@ -289,7 +291,8 @@ internal static class MultiDeviceSelfTest
             var d0 = old.Devices[0];
             Check("MAC 去掉首尾空格", d0.Mac == "3C:CD:73:27:61:A0");
             Check("面板状态搬给第一台",
-                d0.PanelPinned && d0.PanelX == 120 && d0.PanelY == 240 && d0.PanelAlwaysOnTop && d0.ChartSeconds == 300);
+                d0.PanelPinned && d0.PanelX == 120 && d0.PanelY == 240 && d0.PanelAlwaysOnTop && d0.ChartSeconds == 300
+                && d0.PanelDock == "left" && d0.PanelCollapsed);
             Check("镜像回顶层", old.Mac == d0.Mac && old.TokenHex == d0.TokenHex);
         }
         old.Migrate();
@@ -335,7 +338,11 @@ internal static class MultiDeviceSelfTest
         Check("四台留省略号",
             TrayApp.ComposeWidgetLabel(new[] { (true, 1.0), (true, 2.0), (true, 3.0), (true, 4.0) }, out _) == "1.0/2.0/3.0/…W");
 
-        LogSink.Write("[multi-selftest] " + (bad == 0 ? "ok 迁移/唯一键/名字/Primary/AddOrUpdate/任务栏串 全过" : "failed " + bad));
+        Check("贴边几何", EdgeDock.SelfCheck(out var dockReport));
+        if (dockReport.Length > 0 && dockReport != "ok")
+            LogSink.Write("[multi-selftest] 贴边\n" + dockReport);
+
+        LogSink.Write("[multi-selftest] " + (bad == 0 ? "ok 迁移/唯一键/名字/Primary/AddOrUpdate/任务栏串/贴边 全过" : "failed " + bad));
         return bad == 0 ? 0 : 1;
     }
 }

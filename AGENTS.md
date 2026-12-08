@@ -180,8 +180,9 @@ WinForms 壳当作 0.3.3 的归档，不再跟进（共性代码除外）。
 | AOT 版：托盘图标（挂） | `src/CuktechTrayAot/TrayIcon.cs`（`Shell_NotifyIcon` 封装） |
 | AOT 版：扫码配对向导（欢迎 / 扫码 / 选设备三页，自绘） | `src/CuktechTrayAot/WizardWindow.cs` |
 | AOT 版：面板 / 任务栏 / 菜单 / 外壳 | `src/CuktechTrayAot/PanelWindow.cs`、`TaskbarWindow.cs`（含末尾的 `TaskbarPaint`）、`MenuWindow.cs`、`WinBase.cs`、`GdiText.cs` |
+| AOT 版：面板贴边 / 浮球 | `src/CuktechTrayAot/EdgeDock.cs`（几何）、`PanelWindow.cs`（绘制与拖拽）、`TrayApp.cs`（托盘左键与存盘）。偏好在 `DeviceProfile.PanelDock` / `PanelCollapsed` |
 | AOT 版：Win32 互操作（P/Invoke 集中地） | `src/CuktechTrayAot/Native.cs` |
-| AOT 版：入口与命令行开关（`--selftest` / `--render` / `--render --render-demo` / `--render-wizard` / `--probe-hits` / `--out=<目录>` / `--setup` / `--wizard-demo` / `--panel` / `--check-update` / `--install` / `--uninstall`；更新的几条在 `Installer.RunCli`） | `src/CuktechTrayAot/Program.cs` |
+| AOT 版：入口与命令行开关（`--selftest` / `--render` / `--render --render-demo` / `--render-dock` / `--render-wizard` / `--probe-hits` / `--out=<目录>` / `--setup` / `--wizard-demo` / `--panel` / `--check-update` / `--install` / `--uninstall`；更新的几条在 `Installer.RunCli`） | `src/CuktechTrayAot/Program.cs` |
 | 界面自检（命中矩形 + 自查图基线） | `tools/check-ui.ps1`、`tools/baseline/hits.txt`、`tools/baseline/renders.tsv`；CI 在 `.github/workflows/windows.yml` |
 | AOT 版：安装 / 卸载 / 快捷方式 / 注册表 | `src/CuktechTrayAot/Installer.cs`（含 `Shortcut` 类） |
 | AOT 版：自动更新（下载 / 校验 / 替换 / 助手） | `src/CuktechTrayAot/Updater.cs` |

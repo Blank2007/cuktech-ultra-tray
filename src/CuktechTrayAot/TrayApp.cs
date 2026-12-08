@@ -147,7 +147,8 @@ internal sealed class TrayApp : WinBase
         // 固定到桌面的那几块必须无条件恢复 —— 开机自启的命令行是 --tray-only（showOnStart=None），
         // 要只看这个开关，「固定了面板、重启后又没影了」就成了永远查不出来的一类问题。
         bool anyPinned = _panels.Any(x => x.Pinned);
-        if (showOnStart != ShowOnStart.None || anyPinned) _showAt = Environment.TickCount64 + 700;
+        bool anyEdge = _panels.Any(x => x.Dock != DockEdge.None);
+        if (showOnStart != ShowOnStart.None || anyPinned || anyEdge) _showAt = Environment.TickCount64 + 700;
         _showOnStart = showOnStart;
 
         Native.SetTimer(Hwnd, TimerId, 100, IntPtr.Zero);
@@ -176,7 +177,9 @@ internal sealed class TrayApp : WinBase
         var panel = new PanelWindow(view, _settings, _ui, profile);
         panel.RestorePinned(PinnedOf(profile));
         panel.SetAlwaysOnTop(TopMostOf(profile));
+        panel.RestoreEdge(EdgeDock.Parse(DockOf(profile)), CollapsedOf(profile), PanelXOf(profile), PanelYOf(profile));
         panel.PinChanged += () => OnPinChanged(panel);
+        panel.DockChanged += () => OnDockChanged(panel);
         panel.PortTimerRequested = i => ShowPortTimerMenu(panel, i);
         _panels.Add(panel);
         return panel;
@@ -192,6 +195,10 @@ internal sealed class TrayApp : WinBase
     private void SetPanelX(DeviceProfile? p, int v) { if (p is not null) p.PanelX = v; else _settings.PanelX = v; }
     private int PanelYOf(DeviceProfile? p) => p?.PanelY ?? _settings.PanelY;
     private void SetPanelY(DeviceProfile? p, int v) { if (p is not null) p.PanelY = v; else _settings.PanelY = v; }
+    private string DockOf(DeviceProfile? p) => p?.PanelDock ?? _settings.PanelDock;
+    private void SetDock(DeviceProfile? p, string v) { if (p is not null) p.PanelDock = v; else _settings.PanelDock = v; }
+    private bool CollapsedOf(DeviceProfile? p) => p?.PanelCollapsed ?? _settings.PanelCollapsed;
+    private void SetCollapsed(DeviceProfile? p, bool v) { if (p is not null) p.PanelCollapsed = v; else _settings.PanelCollapsed = v; }
 
     protected override void Paint(Graphics g) { }
 
@@ -239,6 +246,8 @@ internal sealed class TrayApp : WinBase
     {
         if (reason is Native.WTS_SESSION_LOCK or Native.WTS_CONSOLE_DISCONNECT or Native.WTS_REMOTE_DISCONNECT)
             foreach (var panel in _panels) panel.OnSessionLocked();
+        else if (reason is Native.WTS_SESSION_UNLOCK or Native.WTS_CONSOLE_CONNECT or Native.WTS_REMOTE_CONNECT)
+            foreach (var panel in _panels) panel.OnSessionUnlocked();
     }
 
     protected override void OnTimer(int id)
@@ -287,16 +296,17 @@ internal sealed class TrayApp : WinBase
             // 每块面板各记各的坐标（多台时它们是各自独立拖动的）。
             foreach (var panel in _panels)
             {
-                if (!panel.Pinned) continue;
+                // 贴边的浮球也要记沿边位置，哪怕没点「固定」——否则下次启动浮球回到默认居中。
+                if (!panel.Pinned && panel.Dock == DockEdge.None) continue;
                 // 没显示出来的那块不记（GetWindowRect 这时给的是 0,0 或上次的旧值，
                 // 记下来等于把用户拖好的位置写成屏幕左上角 —— 实测踩过一次）
                 if (!panel.Visible) continue;
-                var r = panel.ScreenRect();
-                if (r.Left == PanelXOf(panel.Profile) && r.Top == PanelYOf(panel.Profile)) continue;
+                if (!panel.TryPersistedOrigin(out int x, out int y)) continue;
+                if (x == PanelXOf(panel.Profile) && y == PanelYOf(panel.Profile)) continue;
                 LogSink.Write("[panel] drag-save was=" + PanelXOf(panel.Profile) + "," + PanelYOf(panel.Profile) +
-                              " now=" + r.Left + "," + r.Top + " vw=" + panel.ScreenRect().Width);
-                SetPanelX(panel.Profile, r.Left);
-                SetPanelY(panel.Profile, r.Top);
+                              " now=" + x + "," + y + " dock=" + EdgeDock.ToKey(panel.Dock));
+                SetPanelX(panel.Profile, x);
+                SetPanelY(panel.Profile, y);
                 _saveAt = now + 1200;
             }
 
@@ -356,12 +366,6 @@ internal sealed class TrayApp : WinBase
     private void StartupShow()
     {
         LogSink.Write("[panel] startup tick mode=" + _showOnStart);
-        if (_panels.Any(x => x.Pinned))
-        {
-            ShowPanel(false, null, verify: true);
-            return;
-        }
-
         if (_showOnStart == ShowOnStart.Center)
         {
             // 开发用：屏幕中央弹出一排并且不自动收起，方便截图核对排版。
@@ -377,6 +381,42 @@ internal sealed class TrayApp : WinBase
                 panel.SuppressAutoHide = true;
                 panel.ShowNear(new Native.POINT(cx, wa.Top + wa.Height / 2 + h));
             }
+            return;
+        }
+
+        bool anyPinned = _panels.Any(x => x.Pinned);
+        bool anyEdge = _panels.Any(x => x.Dock != DockEdge.None);
+        if (anyPinned || anyEdge)
+        {
+            // 浮球开机就在边上；贴边但没收起的，停在那条边上，而不是再闪一次右下角。
+            // 有一块固定时，没贴边的那几块仍按老规矩一起弹出来。
+            for (int i = 0; i < _panels.Count; i++)
+            {
+                var panel = _panels[i];
+                if (panel.EdgeCollapsed)
+                {
+                    panel.ShowBall(i);
+                    LogSink.Write("[panel] startup ball " + EdgeDock.ToKey(panel.Dock));
+                    continue;
+                }
+                if (panel.Pinned || panel.Dock != DockEdge.None)
+                {
+                    if (!panel.Pinned) panel.SuppressAutoHide = true;
+                    ShowPanelOne(panel, false, null, i);
+                    continue;
+                }
+                if (anyPinned)
+                {
+                    panel.SuppressAutoHide = true;
+                    ShowPanelOne(panel, false, null, i);
+                }
+            }
+            if (_panels.Any(x => x.Visible && !x.ShowingBall && !x.Pinned))
+            {
+                _releasePending = true;
+                _releaseAt = Environment.TickCount64 + 12000;
+            }
+            _showVerifyAt = Environment.TickCount64 + 700;
             return;
         }
 
@@ -565,6 +605,36 @@ internal sealed class TrayApp : WinBase
         LogSink.Write("[panel] pinned=" + panel.Pinned + (profile is null ? "" : " dev=" + profile.Mac));
     }
 
+    private void OnDockChanged(PanelWindow panel)
+    {
+        var profile = panel.Profile;
+        SetDock(profile, EdgeDock.ToKey(panel.Dock));
+        SetCollapsed(profile, panel.EdgeCollapsed);
+        if (panel.TryPersistedOrigin(out int x, out int y))
+        {
+            SetPanelX(profile, x);
+            SetPanelY(profile, y);
+        }
+        _settings.Save();
+        LogSink.Write("[panel] dock-save " + EdgeDock.ToKey(panel.Dock) + " collapsed=" + panel.EdgeCollapsed
+            + (profile is null ? "" : " dev=" + profile.Mac));
+    }
+
+    private void ToggleEdgeBall()
+    {
+        var panel = ActivePanel;
+        if (panel.EdgeCollapsed)
+        {
+            panel.ExpandEdge();
+            SetStatus("浮球已展开，拖离边缘就取消贴边");
+        }
+        else
+        {
+            panel.CollapseToEdge();
+            SetStatus("已贴边收成浮球，点一下或悬停展开");
+        }
+    }
+
     /// <summary>面板在车队里的序号（多块时默认位置依次往左错开）。</summary>
     private int PanelIndexOf(PanelWindow panel)
     {
@@ -596,18 +666,40 @@ internal sealed class TrayApp : WinBase
         // 而 ShowPanel 面对一堆死窗口一样弹不出东西，用户就觉得「点了没反应」。
         EnsurePanelsAlive("toggle");
 
-        // 多台时「一起弹、一起收」：点一下托盘图标应该是全部出来，而不是只出来一块
-        int visible = 0, pinnedSkipped = 0;
-        foreach (var panel in _panels) if (panel.Visible) visible++;
-        if (visible > 0)
+        // 多台时「一起弹、一起收」：点一下托盘图标应该是全部出来，而不是只出来一块。
+        // 贴边浮球算「收着」：左键把它展开。已经展开的，没固定就收起；静息态是浮球的缩回浮球，不彻底消失。
+        int balls = 0, full = 0;
+        foreach (var panel in _panels)
         {
+            if (!panel.Visible) continue;
+            if (panel.ShowingBall) balls++;
+            else full++;
+        }
+        if (balls > 0 && full == 0)
+        {
+            // 点托盘时面板会先失焦缩回浮球，紧接着才收到这次左键。300ms 内不要又展开。
+            if (_panels.Any(x => x.ShowingBall && (DateTime.UtcNow - x.LastAutoHiddenAt).TotalMilliseconds < 300))
+            {
+                LogSink.Write("[panel] toggle 忽略（刚缩回浮球 300ms 内）");
+                return;
+            }
+            foreach (var panel in _panels)
+                if (panel.ShowingBall) panel.OpenDocked();
+            LogSink.Write("[panel] toggle 展开浮球 n=" + balls);
+            return;
+        }
+        if (full > 0)
+        {
+            int pinnedSkipped = 0, tucked = 0, hidden = 0;
             foreach (var panel in _panels)
             {
-                if (!panel.Visible) continue;
-                if (panel.Pinned) pinnedSkipped++;   // 固定面板本来就不自动收，这里点一下也不收
-                else panel.HideNow("toggle");
+                if (!panel.Visible || panel.ShowingBall) continue;
+                if (panel.Pinned && !panel.EdgeCollapsed) { pinnedSkipped++; continue; }
+                if (panel.EdgeCollapsed) { panel.ShowBall(); tucked++; }
+                else { panel.HideNow("toggle"); hidden++; }
             }
-            LogSink.Write("[panel] toggle 收起 visible=" + visible + " 固定跳过=" + pinnedSkipped);
+            LogSink.Write("[panel] toggle 收起 full=" + full + " 缩回浮球=" + tucked
+                + " 隐藏=" + hidden + " 固定跳过=" + pinnedSkipped);
             return;
         }
         // 刚因为点到别处而收起（其实就是在点托盘图标）：这次点击不要再弹出来
@@ -658,6 +750,25 @@ internal sealed class TrayApp : WinBase
     {
         if (tab is { } wanted) panel.SetTab(wanted);
         var profile = panel.Profile;
+
+        if (panel.Dock != DockEdge.None)
+        {
+            // 贴边后面板住在那条边上，不再跟着鼠标或右下角跑。
+            // 静息态是浮球时，这一下是「点开」：失焦缩回浮球，不把偏好改成展开。
+            panel.AutoHideAfterMs = 0;
+            panel.OpenDocked();
+            if (panel.TryPersistedOrigin(out int ox, out int oy)
+                && (ox != PanelXOf(profile) || oy != PanelYOf(profile)))
+            {
+                SetPanelX(profile, ox);
+                SetPanelY(profile, oy);
+                _saveAt = Environment.TickCount64 + 1200;
+            }
+            LogSink.Write("[panel] dock-show " + EdgeDock.ToKey(panel.Dock)
+                + " collapsed=" + panel.EdgeCollapsed + " visible=" + panel.Visible
+                + (profile is null ? "" : " dev=" + profile.Mac));
+            return;
+        }
 
         if (panel.Pinned)
         {
@@ -801,6 +912,7 @@ internal sealed class TrayApp : WinBase
             MenuEntry.WithSub("充电模式", modeItems.ToArray()),
             MenuEntry.CheckItem("固定面板到桌面", panel.Pinned, () => panel.TogglePin()),
             MenuEntry.CheckItem("面板始终在最前", panel.AlwaysOnTop, ToggleAlwaysOnTop),
+            MenuEntry.Item(panel.EdgeCollapsed ? "展开贴边浮球" : "贴边收成浮球", ToggleEdgeBall),
             MenuEntry.WithSub("任务栏数字", TaskbarItems()),
             MenuEntry.WithSub("功率曲线时长", ChartItems()),
             MenuEntry.Item(many ? "重置这块面板的位置（收回右下角）" : "重置面板位置（收回右下角）", ResetPanelPosition),
@@ -946,7 +1058,15 @@ internal sealed class TrayApp : WinBase
         }
         _focus = _panels.Count > 0 ? _panels[0] : null;
 
-        if (_panels.Any(x => x.Pinned)) ShowPanel(false);
+        if (_panels.Any(x => x.Pinned || x.EdgeCollapsed))
+        {
+            for (int i = 0; i < _panels.Count; i++)
+            {
+                var p = _panels[i];
+                if (p.EdgeCollapsed) p.ShowBall(i);
+                else if (p.Pinned) ShowPanelOne(p, false, null, i);
+            }
+        }
         RefreshShell();
         LogSink.Write("[panel] 重建 n=" + _panels.Count + "（原 " + old + "）");
     }
@@ -1206,6 +1326,9 @@ internal sealed class TrayApp : WinBase
     private void ResetPanelPosition()
     {
         var panel = ActivePanel;
+        panel.ClearEdge();
+        SetDock(panel.Profile, "");
+        SetCollapsed(panel.Profile, false);
         SetPanelX(panel.Profile, int.MinValue);
         SetPanelY(panel.Profile, int.MinValue);
         _settings.Save();
@@ -1234,6 +1357,9 @@ internal sealed class TrayApp : WinBase
     {
         foreach (var panel in _panels)
         {
+            panel.ClearEdge();
+            SetDock(panel.Profile, "");
+            SetCollapsed(panel.Profile, false);
             SetPanelX(panel.Profile, int.MinValue);
             SetPanelY(panel.Profile, int.MinValue);
         }
