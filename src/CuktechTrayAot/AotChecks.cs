@@ -57,13 +57,29 @@ internal static class AotChecks
                 Mac = "AA:BB:CC:DD:EE:FF",
                 TokenHex = "00112233445566778899aabb",
                 IconStyle = "Dark",
+                PanelDock = "right",
+                PanelCollapsed = true,
             };
+            s.Devices.Add(new DeviceProfile
+            {
+                Mac = "AA:BB:CC:DD:EE:FF",
+                TokenHex = "00112233445566778899aabb",
+                PanelDock = "left",
+                PanelCollapsed = true,
+            });
             string json = JsonSerializer.Serialize(s, SettingsJsonContext.Default.Settings);
             var back = JsonSerializer.Deserialize(json, SettingsJsonContext.Default.Settings);
             bool ok = back != null
                       && back.Mac == s.Mac
                       && back.TokenHex == s.TokenHex
-                      && back.IconStyle == s.IconStyle;
+                      && back.IconStyle == s.IconStyle
+                      && back.PanelDock == "right"
+                      && back.PanelCollapsed
+                      && back.Devices.Count == 1
+                      && back.Devices[0].PanelDock == "left"
+                      && back.Devices[0].PanelCollapsed
+                      && new Settings().PanelDock == ""
+                      && !new Settings().PanelCollapsed;
             sb.AppendLine(ok ? "[aot] settings-roundtrip ok" : "[aot] settings-roundtrip FAILED");
             return ok;
         }

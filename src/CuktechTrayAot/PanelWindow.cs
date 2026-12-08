@@ -59,7 +59,24 @@ internal sealed class PanelWindow : WinBase
 
     private DateTime _shownAt;
     private bool _dragging;
+    private bool _dragMoved;
+    private int _downX, _downY;
+    private int _grabAlong;
     private Native.POINT _dragGrab;
+
+    // 贴边 / 浮球。_along 是自由轴上的期望起点（左右 = 顶边 Y，上下 = 左边 X），
+    // int.MinValue = 还没摆过，第一次显示时沿这条边居中。
+    private DockEdge _dock;
+    private bool _collapsed;
+    private bool _peek;          // 悬停临时展开，松手缩回，不改静息态
+    private bool _hold;          // 点开了，但静息态仍是浮球：失焦缩回浮球，不彻底收起
+    private int _along = int.MinValue;
+    private int _seedX = int.MinValue;
+    private int _seedY = int.MinValue;
+    private bool _collapseHover;
+    private bool _ballHover;
+    private bool _hoverArmed;
+    private bool _resumeAfterLock;
 
     private bool _busy;
     private bool _demoRender;   // --render-demo：假装已就绪，好看到「能操作」时的配色
@@ -80,7 +97,7 @@ internal sealed class PanelWindow : WinBase
 
     private GdiFont _fTitle = null!, _fStatus = null!, _fBig = null!, _fUnit = null!,
                     _fHead = null!, _fName = null!, _fVal = null!, _fValBold = null!,
-                    _fFoot = null!, _fTab = null!, _fIcon = null!;
+                    _fFoot = null!, _fTab = null!, _fIcon = null!, _fBall = null!, _fBallUnit = null!;
 
     public int AutoHideAfterMs { get; set; }
     public bool SuppressAutoHide { get; set; }
@@ -92,6 +109,18 @@ internal sealed class PanelWindow : WinBase
     /// </summary>
     public bool AlwaysOnTop { get; private set; }
     public Tab CurrentTab => _tab;
+
+    /// <summary>贴在哪条边上。None = 自由浮着，跟 0.6.2 以前一样。</summary>
+    public DockEdge Dock => _dock;
+
+    /// <summary>静息态是浮球（贴边之后才有意义）。悬停展开时这个仍是 true。</summary>
+    public bool EdgeCollapsed => _dock != DockEdge.None && _collapsed;
+
+    /// <summary>现在屏幕上就是那颗浮球，不是展开的面板，也不是悬停预览。</summary>
+    public bool ShowingBall => Visible && BallChrome;
+
+    /// <summary>贴边或收起状态变了，TrayApp 负责写进 settings.json。</summary>
+    public event Action? DockChanged;
 
     /// <summary>最近一次自动收起的时间。点托盘图标的瞬间常常先触发一次「失焦收起」，
     /// 这一次点击不应该又把它弹回来，靠这个时间戳做 300ms 去抖。</summary>
@@ -167,14 +196,20 @@ internal sealed class PanelWindow : WinBase
         _fFoot = GdiFont.Create("Microsoft YaHei UI", 10.5f, s, fontBase: fb);
         _fTab = GdiFont.Create("Microsoft YaHei UI", 11.5f, s, fontBase: fb);
         _fIcon = GdiFont.Create("Segoe MDL2 Assets", 13, s, fontBase: fb);
+        _fBall = GdiFont.Create("Segoe UI", 15, s, bold: true, fontBase: fb);
+        _fBallUnit = GdiFont.Create("Segoe UI", 9, s, fontBase: fb);
         LogSink.Write("[panel] fonts ok");
-        Native.SetWindowPos(Hwnd, IntPtr.Zero, 0, 0, S(DesignW), S(DesignH),
-            Native.SWP_NOMOVE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
+        if (_dock != DockEdge.None && (BallChrome || _peek || _hold))
+            ApplyDockLayout(show: Visible, activate: false);
+        else
+            Native.SetWindowPos(Hwnd, IntPtr.Zero, 0, 0, S(DesignW), S(DesignH),
+                Native.SWP_NOMOVE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
         LogSink.Write("[panel] pos ok");
         // 圆角是用窗口 region 裁出来的，不是画出来的：双缓冲走的是屏幕兼容 DDB（没有 alpha
         // 通道），Paint 只铺一块圆角背景，矩形窗口的四个角就会露出底色（0.4.2 之前就是这样，
-        // 用户看到的是「圆角外补了四个黑角」）。
-        SetRoundedRegion(RadiusPx);
+        // 用户看到的是「圆角外补了四个黑角」）。贴边浮球的圆形 region 在 ApplyDockLayout 里另设。
+        if (!(_dock != DockEdge.None && (BallChrome || _peek || _hold)))
+            SetRoundedRegion(RadiusPx);
         LogSink.Write("[panel] region r=" + S(14) + " w=" + Width + " h=" + Height);
         Invalidate();
     }
@@ -184,6 +219,7 @@ internal sealed class PanelWindow : WinBase
         _fTitle?.Dispose(); _fStatus?.Dispose(); _fBig?.Dispose(); _fUnit?.Dispose();
         _fHead?.Dispose(); _fName?.Dispose(); _fVal?.Dispose(); _fValBold?.Dispose();
         _fFoot?.Dispose(); _fTab?.Dispose(); _fIcon?.Dispose();
+        _fBall?.Dispose(); _fBallUnit?.Dispose();
     }
 
     // ==================== 绘制 ====================
@@ -242,6 +278,12 @@ internal sealed class PanelWindow : WinBase
 
     protected override void Paint(Graphics g)
     {
+        if (BallChrome)
+        {
+            PaintBall(g);
+            return;
+        }
+
         float s = Scale;
         var full = new RectangleF(0, 0, Width, Height);
 
@@ -257,7 +299,8 @@ internal sealed class PanelWindow : WinBase
             ? Ok
             : (_snap.Status.Contains('…') || _snap.Status.Contains("连接") ? Warn : Bad);
         var pinRect = PinButtonRect;
-        DrawStatusLabel(g, _snap.Status, dotColor, pinRect.Left - 10 * s);
+        int statusRight = ShowCollapseButton ? CollapseButtonRect.Left : pinRect.Left;
+        DrawStatusLabel(g, _snap.Status, dotColor, statusRight - 10 * s);
 
         using (var pinPath = RoundRect(pinRect, 6 * s))
         {
@@ -271,6 +314,18 @@ internal sealed class PanelWindow : WinBase
         GdiText.Draw(g, Pinned ? UnpinGlyph : PinGlyph, _fIcon,
             Pinned ? Ok : (_pinHover ? Fg : Faint), pinRect, TextAnchor.Center);
 
+        if (ShowCollapseButton)
+        {
+            var tuckRect = CollapseButtonRect;
+            if (_collapseHover)
+            {
+                using var tuckPath = RoundRect(tuckRect, 6 * s);
+                using var b = new SolidBrush(Color.FromArgb(24, Fg));
+                g.FillPath(b, tuckPath);
+            }
+            GdiText.Draw(g, CollapseGlyph, _fIcon, _collapseHover ? Fg : Faint, tuckRect, TextAnchor.Center);
+        }
+
         DrawTab(g, TabReadRect, "读数", _tab == Tab.Read, _hoverTab == 0);
         DrawTab(g, TabControlRect, "控制", _tab == Tab.Control, _hoverTab == 1);
         DrawTab(g, TabModeRect, "模式", _tab == Tab.Mode, _hoverTab == 2);
@@ -283,6 +338,37 @@ internal sealed class PanelWindow : WinBase
 
         var (footText, footColor) = FootStatus();
         Text(g, footText, _fFoot, footColor, pad, FootY * s, Width - pad * 2, 18 * s);
+    }
+
+    /// <summary>贴边浮球：深色圆底、靠屏幕那一侧一条薄荷色，中间是这台的总功率。</summary>
+    private void PaintBall(Graphics g)
+    {
+        var full = new RectangleF(0, 0, Width, Height);
+        int rad = Math.Max(1, Math.Min(Width, Height) / 2);
+        using (var path = RoundRect(full, rad))
+        using (var bg = new LinearGradientBrush(new PointF(0, 0), new PointF(0, Height), BgTop, BgBottom))
+            g.FillPath(bg, path);
+        Color ring = _ballHover ? Ok : BorderColor;
+        StrokeRound(g, new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), Math.Max(1, rad - 1), ring, Math.Max(1f, Scale));
+
+        int thick = Math.Max(3, S(4));
+        RectangleF tick = _dock switch
+        {
+            DockEdge.Right => new RectangleF(Width - S(3) - thick, Height * 0.28f, thick, Height * 0.44f),
+            DockEdge.Top => new RectangleF(Width * 0.28f, S(3), Width * 0.44f, thick),
+            DockEdge.Bottom => new RectangleF(Width * 0.28f, Height - S(3) - thick, Width * 0.44f, thick),
+            _ => new RectangleF(S(3), Height * 0.28f, thick, Height * 0.44f),
+        };
+        FillRound(g, tick, thick / 2f, _snap.Connected ? Ok : Faint);
+
+        string num = _snap.Connected ? WattStyle.Format(_snap.TotalWatts) : "--";
+        Color numColor = _snap.Connected ? WattStyle.Total(_snap.TotalWatts) : Faint;
+        var numRect = _snap.Connected
+            ? new Rectangle(S(2), S(8), Math.Max(1, Width - S(4)), S(28))
+            : new Rectangle(S(2), S(12), Math.Max(1, Width - S(4)), S(32));
+        GdiText.Draw(g, num, _fBall, numColor, numRect, TextAnchor.Center);
+        if (_snap.Connected)
+            GdiText.Draw(g, "W", _fBallUnit, Dim, new Rectangle(S(2), S(34), Math.Max(1, Width - S(4)), S(16)), TextAnchor.Center);
     }
 
     private void PaintReadPage(Graphics g)
@@ -833,10 +919,31 @@ internal sealed class PanelWindow : WinBase
     // 20×20、距右 16、距顶 10，与旧版 PanelForm.cs:635-636 完全一致
     private Rectangle PinButtonRect => new(Width - S(16) - S(20), S(10), S(20), S(20));
 
+    /// <summary>贴边且正处于展开（含悬停预览、点开暂留）时，图钉左边多一枚朝向屏幕边的箭头。</summary>
+    private bool ShowCollapseButton => _dock != DockEdge.None && !BallChrome;
+
+    private Rectangle CollapseButtonRect => new(PinButtonRect.Left - S(6) - S(20), S(10), S(20), S(20));
+
+    private string CollapseGlyph => _dock switch
+    {
+        DockEdge.Right => "\uE76C",
+        DockEdge.Top => "\uE70D",
+        DockEdge.Bottom => "\uE70E",
+        _ => "\uE76B",
+    };
+
+    /// <summary>静息态是浮球，而且现在没有被悬停或点开撑开。</summary>
+    private bool BallChrome => _dock != DockEdge.None && _collapsed && !_peek && !_hold;
+
+    /// <summary>浮球和悬停预览压在别的窗口上面；展开后的整块面板仍听「始终在最前」。</summary>
+    private bool WantsTopMost => AlwaysOnTop || BallChrome || _peek;
+
     // ==================== 交互 ====================
 
     protected override bool WantsHandCursor(int x, int y)
-        => PinButtonRect.Contains(x, y)
+        => BallChrome
+        || (!BallChrome && PinButtonRect.Contains(x, y))
+        || (ShowCollapseButton && CollapseButtonRect.Contains(x, y))
         || TabReadRect.Contains(x, y) || TabControlRect.Contains(x, y)
         || TabModeRect.Contains(x, y) || TabChartRect.Contains(x, y)
         || SwitchHit(x, y) >= 0 || ModeHit(x, y) >= 0 || PortNameHit(x, y) >= 0
@@ -844,6 +951,20 @@ internal sealed class PanelWindow : WinBase
 
     protected override void OnLeftDown(int x, int y)
     {
+        if (BallChrome)
+        {
+            // 浮球只有 56dip，面板上的页签 / 图钉矩形会落进这颗圆里。这里整颗都是拖动或点开。
+            BeginDrag();
+            return;
+        }
+        if (_peek)
+        {
+            // 悬停撑开之后点了一下：改成「点开暂留」，鼠标离开不再立刻缩回，失焦才回浮球。
+            _peek = false;
+            _hold = _collapsed;
+            Native.KillTimer(Hwnd, (UIntPtr)3);
+        }
+        if (ShowCollapseButton && CollapseButtonRect.Contains(x, y)) { CollapseToEdge(); return; }
         if (PinButtonRect.Contains(x, y)) { TogglePin(); return; }
         if (TabReadRect.Contains(x, y)) { SetTab(Tab.Read); return; }
         if (TabControlRect.Contains(x, y)) { SetTab(Tab.Control); return; }
@@ -860,17 +981,38 @@ internal sealed class PanelWindow : WinBase
         int sw = SwitchHit(x, y);
         if (sw >= 0) { _ = TogglePortAsync(sw); return; }
 
-        _dragging = true;
-        Native.GetCursorPos(out var pt);
-        Native.GetWindowRect(Hwnd, out var wr);
-        _dragGrab = new Native.POINT(pt.X - wr.Left, pt.Y - wr.Top);
+        BeginDrag();
     }
 
-    protected override void OnLeftUp(int x, int y) => _dragging = false;
+    private void BeginDrag()
+    {
+        _dragging = true;
+        _dragMoved = false;
+        Native.GetCursorPos(out var pt);
+        _downX = pt.X;
+        _downY = pt.Y;
+        Native.GetWindowRect(Hwnd, out var wr);
+        _dragGrab = new Native.POINT(pt.X - wr.Left, pt.Y - wr.Top);
+        _grabAlong = _dock is DockEdge.Left or DockEdge.Right ? pt.Y - wr.Top : pt.X - wr.Left;
+    }
+
+    protected override void OnLeftUp(int x, int y) => EndPointer();
+
+    protected override void OnCaptureLost() => EndPointer();
 
     protected override void OnMouseMove(int x, int y, bool entering)
     {
-        bool pinHover = PinButtonRect.Contains(x, y);
+        if (BallChrome && !_dragging && !_hoverArmed)
+        {
+            _hoverArmed = true;
+            Native.SetTimer(Hwnd, (UIntPtr)2, 220, IntPtr.Zero);
+        }
+        if (_peek)
+            Native.KillTimer(Hwnd, (UIntPtr)3);
+
+        bool ballHover = BallChrome;
+        bool collapseHover = ShowCollapseButton && CollapseButtonRect.Contains(x, y);
+        bool pinHover = !BallChrome && PinButtonRect.Contains(x, y);
         bool changed = pinHover != _pinHover;
         _pinHover = pinHover;
 
@@ -890,14 +1032,36 @@ internal sealed class PanelWindow : WinBase
         _hoverSwitch = swHover;
         _hoverMode = modeHover;
         _hoverPortName = pnHover;
+        if (collapseHover != _collapseHover || ballHover != _ballHover) changed = true;
+        _collapseHover = collapseHover;
+        _ballHover = ballHover;
         if (changed) Invalidate();
 
         if (_dragging)
         {
             Native.GetCursorPos(out var pt);
+            if (Math.Abs(pt.X - _downX) + Math.Abs(pt.Y - _downY) >= S(6))
+                _dragMoved = true;
+            if (!_dragMoved) return;
+
+            if (BallChrome)
+            {
+                _along = _dock is DockEdge.Left or DockEdge.Right ? pt.Y - _grabAlong : pt.X - _grabAlong;
+                _seedX = pt.X;
+                _seedY = pt.Y;
+                ApplyDockLayout(show: false, activate: false);
+                return;
+            }
+
             int nx = pt.X - _dragGrab.X, ny = pt.Y - _dragGrab.Y;
             // 别让面板被拖到屏幕外面去：至少留 60dip 露在屏幕里，否则位置一存盘下次就找不回来了
             ClampKeepVisible(ref nx, ref ny, S(DesignW), S(DesignH), S(60), S(60));
+            if (_dock != DockEdge.None)
+            {
+                _along = _dock is DockEdge.Left or DockEdge.Right ? ny : nx;
+                _seedX = nx + S(DesignW) / 2;
+                _seedY = ny + S(DesignH) / 2;
+            }
             Native.SetWindowPos(Hwnd, IntPtr.Zero, nx, ny, 0, 0,
                 Native.SWP_NOSIZE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
         }
@@ -905,13 +1069,20 @@ internal sealed class PanelWindow : WinBase
 
     protected override void OnMouseLeave()
     {
-        if (_hoverTab == -1 && _hoverSwitch == -1 && _hoverMode == -1 && _hoverPortName == -1 && !_pinHover && !_hoverSpan) return;
+        _hoverArmed = false;
+        Native.KillTimer(Hwnd, (UIntPtr)2);
+        if (_peek)
+            Native.SetTimer(Hwnd, (UIntPtr)3, 280, IntPtr.Zero);
+        if (_hoverTab == -1 && _hoverSwitch == -1 && _hoverMode == -1 && _hoverPortName == -1
+            && !_pinHover && !_hoverSpan && !_collapseHover && !_ballHover) return;
         _hoverTab = -1;
         _hoverSwitch = -1;
         _hoverMode = -1;
         _hoverPortName = -1;
         _hoverSpan = false;
         _pinHover = false;
+        _collapseHover = false;
+        _ballHover = false;
         Invalidate();
     }
 
@@ -936,14 +1107,33 @@ internal sealed class PanelWindow : WinBase
     protected override void OnActivate(bool active)
     {
         if (active) return;
-        if (!SuppressAutoHide && (DateTime.UtcNow - _shownAt).TotalMilliseconds > 350)
-            HideNow("deactivate");
+        if (SuppressAutoHide) return;
+        if ((DateTime.UtcNow - _shownAt).TotalMilliseconds <= 350) return;
+        if (_peek)
+        {
+            EndPeek();
+            return;
+        }
+        HideNow("deactivate");
     }
 
     protected override void OnWake() => _ui.Drain();
 
     protected override void OnTimer(int id)
     {
+        if (id == 2)
+        {
+            _hoverArmed = false;
+            Native.KillTimer(Hwnd, (UIntPtr)2);
+            if (BallChrome && !_dragging && ContainsCursor()) BeginPeek();
+            return;
+        }
+        if (id == 3)
+        {
+            Native.KillTimer(Hwnd, (UIntPtr)3);
+            if (_peek && !_dragging && !ContainsCursor()) EndPeek();
+            return;
+        }
         if (id != 1) return;
         GuardTick();
     }
@@ -968,7 +1158,10 @@ internal sealed class PanelWindow : WinBase
     /// <summary>把当前一帧画进 PNG（会话内自检用：不依赖截图工具，也不受 DPI 虚拟化影响）。</summary>
     public void SaveRender(string path)
     {
-        int w = Math.Max(1, S(DesignW)), h = Math.Max(1, S(DesignH));
+        bool ball = BallChrome;
+        int w = ball ? Math.Max(1, S(EdgeDock.BallDip)) : Math.Max(1, S(DesignW));
+        int h = ball ? Math.Max(1, S(EdgeDock.BallDip)) : Math.Max(1, S(DesignH));
+        int clipR = ball ? Math.Max(1, Math.Min(w, h) / 2) : RadiusPx;
         // Paint 是照 Width/Height 画的（窗口客户区），渲染时得让它们跟位图一致，
         // 否则 ForceScale 之后背景只铺满原来的客户区，右下一大片空白。
         int ow = Width, oh = Height;
@@ -988,7 +1181,7 @@ internal sealed class PanelWindow : WinBase
             using (var g2 = Graphics.FromImage(shot))
             {
                 g2.Clear(Color.Transparent);
-                using var clip = RoundRect(new RectangleF(0, 0, w, h), RadiusPx);
+                using var clip = RoundRect(new RectangleF(0, 0, w, h), clipR);
                 g2.SetClip(clip);
                 g2.DrawImage(bmp, 0, 0, w, h);
             }
@@ -1003,6 +1196,13 @@ internal sealed class PanelWindow : WinBase
 
     private void GuardTick()
     {
+        if (ShowingBall) { _awayTicks = 0; return; }
+        if (_peek)
+        {
+            if (!_dragging && !ContainsCursor()) EndPeek();
+            _awayTicks = 0;
+            return;
+        }
         if (!Visible || Pinned || SuppressAutoHide) { _awayTicks = 0; return; }
 
         var alive = DateTime.UtcNow - _shownAt;
@@ -1025,7 +1225,19 @@ internal sealed class PanelWindow : WinBase
     {
         Pinned = !Pinned;
         SuppressAutoHide = Pinned;
-        if (Pinned) _shownAt = DateTime.UtcNow;
+        if (Pinned)
+        {
+            _shownAt = DateTime.UtcNow;
+            // 固定的是整块面板。原先收成浮球的，下次启动也按展开的面板恢复。
+            if (_collapsed || _peek)
+            {
+                _collapsed = false;
+                _peek = false;
+                _hold = false;
+                if (_dock != DockEdge.None && IsValid) ApplyDockLayout(show: true, activate: false);
+                NotifyDock();
+            }
+        }
         FootOverride(Pinned ? "已固定到桌面，不会自己收起了" : "已取消固定，点别处就收起");
         PinChanged?.Invoke();
         Invalidate();
@@ -1062,7 +1274,7 @@ internal sealed class PanelWindow : WinBase
     {
         if (!IsValid) return;
         Native.SetWindowPos(Hwnd,
-            new IntPtr(AlwaysOnTop ? Native.HWND_TOPMOST : Native.HWND_NOTOPMOST),
+            new IntPtr(WantsTopMost ? Native.HWND_TOPMOST : Native.HWND_NOTOPMOST),
             0, 0, 0, 0,
             Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);
     }
@@ -1187,7 +1399,7 @@ internal sealed class PanelWindow : WinBase
         _shownAt = DateTime.UtcNow;
         _awayTicks = 0;
         Native.ShowWindow(Hwnd, Native.SW_SHOW);
-        if (AlwaysOnTop) ApplyTopMost();   // 显示之后再压一次，别被这次显示把 Z 序带回普通层
+        ApplyTopMost();   // 显示之后再压一次：浮球要压在上面，普通面板按「始终在最前」
         if (!Pinned)
         {
             Native.SetForegroundWindow(Hwnd);
@@ -1234,7 +1446,7 @@ internal sealed class PanelWindow : WinBase
         _shownAt = DateTime.UtcNow;
         _awayTicks = 0;
         Native.ShowWindow(Hwnd, Native.SW_SHOW);
-        if (AlwaysOnTop) ApplyTopMost();
+        ApplyTopMost();
         if (!Pinned)
         {
             Native.SetForegroundWindow(Hwnd);
@@ -1245,6 +1457,11 @@ internal sealed class PanelWindow : WinBase
 
     public void HideNow(string why, bool force = false)
     {
+        if (!force && _collapsed && _dock != DockEdge.None)
+        {
+            if (!ShowingBall) TuckToBall(why, stamp: true);
+            return;
+        }
         if (Pinned && !force) return;
         if (!Visible) return;
         LastAutoHiddenAt = DateTime.UtcNow;
@@ -1256,7 +1473,365 @@ internal sealed class PanelWindow : WinBase
     /// <summary>锁屏 / 切换用户 / 远程断开：没人看着的时候浮层没必要留着。</summary>
     public void OnSessionLocked()
     {
+        if (_dock != DockEdge.None && (_collapsed || _peek))
+        {
+            _resumeAfterLock = true;
+            _peek = false;
+            _hold = false;
+            if (Visible)
+            {
+                Native.ShowWindow(Hwnd, Native.SW_HIDE);
+                LogSink.Write("[panel] hide (session-lock)");
+            }
+            return;
+        }
+        _resumeAfterLock = false;
         if (!Pinned) HideNow("session-lock");
+    }
+
+    /// <summary>解锁后把锁屏前收起来的浮球放回去。展开着的面板跟以前一样不自动再弹。</summary>
+    public void OnSessionUnlocked()
+    {
+        if (!_resumeAfterLock) return;
+        _resumeAfterLock = false;
+        if (_dock != DockEdge.None && _collapsed) ShowBall();
+    }
+
+    // ==================== 贴边 / 浮球 ====================
+
+    /// <summary>启动时按配置恢复，先不显示。坐标是上次记下的展开位置；自由轴上的 int.MinValue 会居中。</summary>
+    public void RestoreEdge(DockEdge edge, bool collapsed, int x, int y)
+    {
+        _dock = edge;
+        _collapsed = edge != DockEdge.None && collapsed;
+        _seedX = x;
+        _seedY = y;
+        _along = edge is DockEdge.Left or DockEdge.Right ? y
+            : edge is DockEdge.Top or DockEdge.Bottom ? x
+            : int.MinValue;
+    }
+
+    /// <summary>
+    /// 把浮球摆出来。不抢焦点，压在别的窗口上面。
+    /// <paramref name="slot"/> 只在还没记过沿边位置时用：多台同时居中会叠在一起，按序号错开一颗球。
+    /// </summary>
+    public void ShowBall(int slot = 0)
+    {
+        if (_dock == DockEdge.None) return;
+        _collapsed = true;
+        _peek = false;
+        _hold = false;
+        _hoverArmed = false;
+        Native.KillTimer(Hwnd, (UIntPtr)2);
+        Native.KillTimer(Hwnd, (UIntPtr)3);
+        AutoHideAfterMs = 0;
+        if (_along == int.MinValue && slot > 0 && TryDockWork(out var work))
+        {
+            var centered = EdgeDock.Place(_dock, true, int.MinValue, S(DesignW), S(DesignH), S(EdgeDock.BallDip), work);
+            int step = S(EdgeDock.BallDip) + S(8);
+            _along = (_dock is DockEdge.Left or DockEdge.Right ? centered.Y : centered.X) + slot * step;
+        }
+        ApplyDockLayout(show: true, activate: false);
+        LogSink.Write("[panel] ball " + EdgeDock.ToKey(_dock) + " along=" + _along);
+    }
+
+    /// <summary>
+    /// 把贴边面板展开。静息态仍是浮球时，这是一次「点开」：失焦缩回浮球，不改配置。
+    /// 静息态本来就是展开的，就跟普通面板一样，失焦收起。
+    /// </summary>
+    public void OpenDocked()
+    {
+        if (_dock == DockEdge.None) return;
+        _peek = false;
+        _hold = _collapsed;
+        AutoHideAfterMs = 0;
+        ApplyDockLayout(show: true, activate: true);
+        LogSink.Write("[panel] open dock=" + EdgeDock.ToKey(_dock) + " hold=" + _hold);
+    }
+
+    /// <summary>菜单「贴边收成浮球」。还没贴边就先吸到离窗口最近的一边。</summary>
+    public void CollapseToEdge()
+    {
+        if (_dock == DockEdge.None) DockToNearest();
+        _collapsed = true;
+        _peek = false;
+        _hold = false;
+        _hoverArmed = false;
+        Native.KillTimer(Hwnd, (UIntPtr)2);
+        Native.KillTimer(Hwnd, (UIntPtr)3);
+        AutoHideAfterMs = 0;
+        ApplyDockLayout(show: true, activate: false);
+        NotifyDock();
+    }
+
+    /// <summary>菜单「展开贴边浮球」：静息态改回整块面板，失焦就按原来的规则收起。</summary>
+    public void ExpandEdge()
+    {
+        if (_dock == DockEdge.None) DockToNearest();
+        _collapsed = false;
+        _peek = false;
+        _hold = false;
+        ApplyDockLayout(show: true, activate: true);
+        FootOverride("已展开。拖离边缘就取消贴边");
+        NotifyDock();
+    }
+
+    /// <summary>忘掉贴边和浮球。可见的话先藏起来，下次按右下角或鼠标重新摆。</summary>
+    public void ClearEdge()
+    {
+        _dock = DockEdge.None;
+        _collapsed = false;
+        _peek = false;
+        _hold = false;
+        _hoverArmed = false;
+        _along = int.MinValue;
+        if (!IsValid) return;
+        Native.KillTimer(Hwnd, (UIntPtr)2);
+        Native.KillTimer(Hwnd, (UIntPtr)3);
+        Native.SetWindowPos(Hwnd,
+            new IntPtr(AlwaysOnTop ? Native.HWND_TOPMOST : Native.HWND_NOTOPMOST),
+            0, 0, S(DesignW), S(DesignH),
+            Native.SWP_NOMOVE | Native.SWP_NOACTIVATE);
+        SetRoundedRegion(RadiusPx);
+        if (Visible) Native.ShowWindow(Hwnd, Native.SW_HIDE);
+        Invalidate();
+    }
+
+    /// <summary>--render-dock 用：不靠真屏幕，只把绘制状态拨到贴边或浮球。</summary>
+    internal void PrepareDockRender(DockEdge edge, bool collapsed)
+    {
+        _dock = edge;
+        _collapsed = collapsed;
+        _peek = false;
+        _hold = false;
+        _along = 80;
+    }
+
+    /// <summary>
+    /// 该写进配置的左上角。贴边时自由轴存原始 along（浮球可以比面板更靠尽头），
+    /// 另一轴存吸边之后的展开位置。没贴边就用窗口现在的位置。
+    /// </summary>
+    public bool TryPersistedOrigin(out int x, out int y)
+    {
+        x = 0;
+        y = 0;
+        if (_dock == DockEdge.None)
+        {
+            if (!Visible || !IsValid) return false;
+            var r = ScreenRect();
+            if (r.Width <= 0 || r.Height <= 0) return false;
+            x = r.Left;
+            y = r.Top;
+            return true;
+        }
+        if (!TryDockWork(out var work)) return false;
+        MaterializeAlong(work);
+        var lay = EdgeDock.Place(_dock, false, _along, S(DesignW), S(DesignH), S(EdgeDock.BallDip), work);
+        if (_dock is DockEdge.Left or DockEdge.Right)
+        {
+            x = lay.X;
+            y = _along;
+        }
+        else
+        {
+            x = _along;
+            y = lay.Y;
+        }
+        return true;
+    }
+
+    private void EndPointer()
+    {
+        if (!_dragging) return;
+        bool moved = _dragMoved;
+        _dragging = false;
+        _dragMoved = false;
+        if (!moved)
+        {
+            if (BallChrome)
+            {
+                _hoverArmed = false;
+                Native.KillTimer(Hwnd, (UIntPtr)2);
+                OpenDocked();
+            }
+            return;
+        }
+        FinishDrag();
+    }
+
+    private void FinishDrag()
+    {
+        if (BallChrome)
+        {
+            NotifyDock();
+            return;
+        }
+        if (!IsValid || !Native.GetWindowRect(Hwnd, out var wr) || wr.Width <= 0 || wr.Height <= 0) return;
+        int cx = wr.Left + wr.Width / 2;
+        int cy = wr.Top + wr.Height / 2;
+        if (!TryWorkAt(cx, cy, out var work)) return;
+
+        var prev = _dock;
+        if (EdgeDock.TrySnap(wr.Left, wr.Top, wr.Width, wr.Height, work,
+                S(EdgeDock.SnapDip), S(EdgeDock.TuckDip), out var edge, out bool tuck))
+        {
+            _seedX = cx;
+            _seedY = cy;
+            _along = edge is DockEdge.Left or DockEdge.Right ? wr.Top : wr.Left;
+            _dock = edge;
+            if (tuck)
+            {
+                _collapsed = true;
+                _peek = false;
+                _hold = false;
+                ApplyDockLayout(show: true, activate: false);
+                NotifyDock();
+                return;
+            }
+            if (prev == DockEdge.None) _collapsed = false;
+            _peek = false;
+            ApplyDockLayout(show: true, activate: false);
+            if (prev == DockEdge.None)
+                FootOverride("已贴到" + EdgeDock.SideName(edge) + "，再向外拖一点，或点标题栏箭头收成浮球");
+            NotifyDock();
+            return;
+        }
+
+        if (prev != DockEdge.None)
+        {
+            _dock = DockEdge.None;
+            _collapsed = false;
+            _peek = false;
+            _hold = false;
+            Native.SetWindowPos(Hwnd,
+                new IntPtr(AlwaysOnTop ? Native.HWND_TOPMOST : Native.HWND_NOTOPMOST),
+                0, 0, S(DesignW), S(DesignH),
+                Native.SWP_NOMOVE | Native.SWP_NOACTIVATE);
+            SetRoundedRegion(RadiusPx);
+            FootOverride("已离开屏幕边缘");
+            NotifyDock();
+            Invalidate();
+        }
+    }
+
+    private void BeginPeek()
+    {
+        if (!BallChrome || _dragging) return;
+        _peek = true;
+        _hold = false;
+        ApplyDockLayout(show: true, activate: false);
+        LogSink.Write("[panel] peek " + EdgeDock.ToKey(_dock));
+    }
+
+    private void EndPeek()
+    {
+        if (!_peek) return;
+        _peek = false;
+        _hold = false;
+        if (_collapsed && _dock != DockEdge.None)
+            ApplyDockLayout(show: true, activate: false);
+    }
+
+    private void TuckToBall(string why, bool stamp)
+    {
+        ShowBall();
+        if (stamp) LastAutoHiddenAt = DateTime.UtcNow;
+        LogSink.Write("[panel] tuck (" + why + ")");
+    }
+
+    private void DockToNearest()
+    {
+        int x = 200, y = 200, w = S(DesignW), h = S(DesignH);
+        if (IsValid && Native.GetWindowRect(Hwnd, out var wr) && wr.Width > 40 && wr.Height > 40)
+        {
+            x = wr.Left;
+            y = wr.Top;
+            w = wr.Width;
+            h = wr.Height;
+        }
+        int cx = x + w / 2, cy = y + h / 2;
+        if (!TryWorkAt(cx, cy, out var work) && !TryWorkAt(40, 40, out work))
+        {
+            _dock = DockEdge.Right;
+            _along = int.MinValue;
+            _seedX = x;
+            _seedY = y;
+            return;
+        }
+        _dock = EdgeDock.Nearest(x, y, w, h, work);
+        _along = _dock is DockEdge.Left or DockEdge.Right ? y : x;
+        _seedX = cx;
+        _seedY = cy;
+    }
+
+    private void NotifyDock()
+    {
+        LogSink.Write("[panel] dock=" + EdgeDock.ToKey(_dock) + " collapsed=" + _collapsed + " along=" + _along);
+        DockChanged?.Invoke();
+    }
+
+    private void ApplyDockLayout(bool show, bool activate)
+    {
+        if (_dock == DockEdge.None || !IsValid) return;
+        if (!TryDockWork(out var work)) return;
+        MaterializeAlong(work);
+        bool ball = BallChrome;
+        int fullW = S(DesignW), fullH = S(DesignH), ballPx = S(EdgeDock.BallDip);
+        var lay = EdgeDock.Place(_dock, ball, _along, fullW, fullH, ballPx, work);
+        _seedX = lay.X + lay.W / 2;
+        _seedY = lay.Y + lay.H / 2;
+        Width = lay.W;
+        Height = lay.H;
+        int z = WantsTopMost ? Native.HWND_TOPMOST : Native.HWND_NOTOPMOST;
+        Native.SetWindowPos(Hwnd, new IntPtr(z), lay.X, lay.Y, lay.W, lay.H, Native.SWP_NOACTIVATE);
+        int rad = ball ? Math.Max(1, Math.Min(lay.W, lay.H) / 2) : RadiusPx;
+        SetRoundedRegion(rad);
+        if (show)
+        {
+            _shownAt = DateTime.UtcNow;
+            _awayTicks = 0;
+            bool focus = activate && !Pinned && !ball && !_peek;
+            Native.ShowWindow(Hwnd, focus ? Native.SW_SHOW : Native.SW_SHOWNOACTIVATE);
+            if (focus)
+            {
+                Native.SetForegroundWindow(Hwnd);
+                Native.SetActiveWindow(Hwnd);
+                Native.SetFocus(Hwnd);
+            }
+        }
+        Invalidate();
+    }
+
+    private void MaterializeAlong(WorkArea work)
+    {
+        if (_along != int.MinValue || _dock == DockEdge.None) return;
+        var ball = EdgeDock.Place(_dock, true, int.MinValue, S(DesignW), S(DesignH), S(EdgeDock.BallDip), work);
+        _along = _dock is DockEdge.Left or DockEdge.Right ? ball.Y : ball.X;
+    }
+
+    private bool TryDockWork(out WorkArea work)
+    {
+        int x = _seedX == int.MinValue ? 40 : _seedX;
+        int y = _seedY == int.MinValue ? 40 : _seedY;
+        // 点正好落在两块屏幕的接缝上时，往这台屏幕内侧偏一点
+        if (_dock == DockEdge.Left) x += 12;
+        else if (_dock == DockEdge.Right) x -= 12;
+        else if (_dock == DockEdge.Top) y += 12;
+        else if (_dock == DockEdge.Bottom) y -= 12;
+        if (TryWorkAt(x, y, out work)) return true;
+        return TryWorkAt(40, 40, out work);
+    }
+
+    private bool TryWorkAt(int x, int y, out WorkArea work)
+    {
+        work = default;
+        var pt = new Native.POINT(x, y);
+        IntPtr mon = Native.MonitorFromPoint(pt, Native.MONITOR_DEFAULTTONEAREST);
+        var mi = new Native.MONITORINFO { cbSize = Marshal.SizeOf<Native.MONITORINFO>() };
+        if (mon == IntPtr.Zero || !Native.GetMonitorInfoW(mon, ref mi)) return false;
+        var r = mi.rcWork;
+        work = new WorkArea(r.Left, r.Top, r.Right, r.Bottom);
+        return !work.IsEmpty;
     }
 
     /// <summary>窗口在屏幕上的矩形（算面板位置、判断鼠标在不在里面都靠它）。</summary>
@@ -1307,6 +1882,8 @@ internal sealed class PanelWindow : WinBase
         _client.Updated -= OnClientUpdated;
         DisposeFonts();
         Native.KillTimer(Hwnd, (UIntPtr)1);
+        Native.KillTimer(Hwnd, (UIntPtr)2);
+        Native.KillTimer(Hwnd, (UIntPtr)3);
         base.Dispose();
     }
 }

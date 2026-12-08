@@ -264,6 +264,43 @@ internal static class Program
             return 0;
         }
 
+        // 贴边浮球自查：不进 tools/check-ui.ps1 的基线（那套比的是未贴边的整块面板）。
+        // 用法：--standalone --render-dock --render-demo --render-scale=1.25
+        if (Has(args, "--render-dock"))
+        {
+            var dockClient = new DeviceClient(settings, ui);
+            var dock = new PanelWindow(dockClient, settings, ui);
+            if (dock.Handle == IntPtr.Zero) return 2;
+            ui.Attach(dock.Handle, Native.WM_APP_POST);
+            float dockScale = 1.25f;
+            foreach (var a in args)
+            {
+                if (!a.StartsWith("--render-scale=", StringComparison.OrdinalIgnoreCase)) continue;
+                if (float.TryParse(a.Substring("--render-scale=".Length), System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out float v)) dockScale = v;
+            }
+            if (dockScale > 0f) dock.ForceScale(dockScale);
+            dock.SetDemoSnapshot(DemoSnapshot(PanelWindow.Tab.Read));
+            string dockTag = dockScale > 0f
+                ? "-x" + dockScale.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture).Replace(".", "")
+                : "";
+            dock.PrepareDockRender(DockEdge.Left, collapsed: false);
+            dock.SaveRender(OutFile(args, "tmp-dock-expanded" + dockTag + ".png"));
+            foreach (var (edge, name) in new[]
+            {
+                (DockEdge.Left, "left"),
+                (DockEdge.Right, "right"),
+                (DockEdge.Top, "top"),
+                (DockEdge.Bottom, "bottom"),
+            })
+            {
+                dock.PrepareDockRender(edge, collapsed: true);
+                dock.SaveRender(OutFile(args, "tmp-dock-ball-" + name + dockTag + ".png"));
+            }
+            LogSink.Write("[probe] rendered dock");
+            return 0;
+        }
+
         // 图标自查：把「已连接（绿）/ 未连接（灰）」两枚托盘图标按指定边长放大排一张，
         // 给文档和视频用。画的是 WattIcon 本身，只是边长从 16px 换成 256px。
         if (Has(args, "--render-icons"))

@@ -36,6 +36,19 @@ internal sealed class DeviceProfile
     public int PanelX { get; set; } = int.MinValue;
     public int PanelY { get; set; } = int.MinValue;
     public bool PanelAlwaysOnTop { get; set; }
+
+    /// <summary>
+    /// 面板贴在哪条屏幕边上：""（不贴）/ left / right / top / bottom。
+    /// 跟 <see cref="PanelPinned"/> 无关：贴边只决定位置，固定才决定失焦收不收。
+    /// </summary>
+    public string PanelDock { get; set; } = "";
+
+    /// <summary>
+    /// 贴边之后的静息态是不是浮球。false = 展开的整块面板贴在边上。
+    /// 没贴边时这个值不生效。老配置没有这个字段，反序列化得到 false。
+    /// </summary>
+    public bool PanelCollapsed { get; set; }
+
     public int ChartSeconds { get; set; } = 60;
 
     /// <summary>拿 MAC 当唯一键（统一小写冒号形式，避免大小写不一致时认成两台）。</summary>
@@ -215,6 +228,12 @@ internal sealed class Settings
     /// </summary>
     public bool PanelAlwaysOnTop { get; set; }
 
+    /// <summary>占位面板（还没配对）的贴边。有设备之后记在 <see cref="DeviceProfile.PanelDock"/>。</summary>
+    public string PanelDock { get; set; } = "";
+
+    /// <summary>占位面板是否收成浮球。语义同 <see cref="DeviceProfile.PanelCollapsed"/>。</summary>
+    public bool PanelCollapsed { get; set; }
+
     /// <summary>任务栏里是否显示一块实时功率小窗。</summary>
     public bool TaskbarWidget { get; set; } = true;
 
@@ -379,6 +398,8 @@ internal sealed class Settings
                 PanelX = PanelX,
                 PanelY = PanelY,
                 PanelAlwaysOnTop = PanelAlwaysOnTop,
+                PanelDock = PanelDock ?? "",
+                PanelCollapsed = PanelCollapsed,
                 ChartSeconds = ChartSeconds,
             });
         }
