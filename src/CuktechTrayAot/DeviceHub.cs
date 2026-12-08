@@ -338,11 +338,16 @@ internal static class MultiDeviceSelfTest
         Check("四台留省略号",
             WidgetLabel.Compose(new[] { (true, 1.0), (true, 2.0), (true, 3.0), (true, 4.0) }, out _) == "1.0/2.0/3.0/…W");
 
+        // 贴边浮球只存在于 AOT 版（EdgeDock.cs 不在 Linux 工程的编译列表里），
+        // 所以这里用 WINDOWS 条件编译：net8.0-windows 会定义它，Linux 的 net8.0 不会。
+#if WINDOWS
         Check("贴边几何", EdgeDock.SelfCheck(out var dockReport));
         if (dockReport.Length > 0 && dockReport != "ok")
             LogSink.Write("[multi-selftest] 贴边\n" + dockReport);
-
         LogSink.Write("[multi-selftest] " + (bad == 0 ? "ok 迁移/唯一键/名字/Primary/AddOrUpdate/任务栏串/贴边 全过" : "failed " + bad));
+#else
+        LogSink.Write("[multi-selftest] " + (bad == 0 ? "ok 迁移/唯一键/名字/Primary/AddOrUpdate/任务栏串 全过" : "failed " + bad));
+#endif
         return bad == 0 ? 0 : 1;
     }
 }
