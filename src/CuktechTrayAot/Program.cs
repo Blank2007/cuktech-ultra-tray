@@ -164,31 +164,63 @@ internal static class Program
         // 之所以要它：真机上正经装着的那份正在跑时会占着单实例互斥体，
         // 从开发目录再启动一个做渲染会直接「让位退出」，连日志都不留。
         // 正常启动绝不要加：它会让两个实例同时抢蓝牙。
+        // 诊断模式（--standalone）连这个也不建：真机那份在跑时，低权限进程连同名事件都打不开
+        EventWaitHandle? showEvent = null;
         if (!Has(args, "--standalone"))
         {
+            // 顺序很要紧（issue #11 四(b)）：先建唤醒事件、再抢单实例互斥体。
+            // 反过来的话，两个进程启动之间有一小段「互斥体已经建好、唤醒事件还没建」的窗口，
+            // 这时用户再双击一次 exe，第二个进程 OpenExisting 必然失败 → 只写一行日志就退出，
+            // 用户看到的就是「双击没反应、面板不出来」。
+            try
+            {
+                showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName + InstanceTag(args));
+            }
+            catch (Exception ex)
+            {
+                LogSink.Write("[start] 建唤醒事件失败（双击 exe 拉起面板会失效）: " + ex.GetType().Name + " " + ex.Message);
+            }
+
             _single = new Mutex(initiallyOwned: true, MutexName + InstanceTag(args), out bool isNew);
             if (!isNew)
             {
                 // 已经在跑了：让那个实例把面板弹出来，自己安静退出。
                 // 这一步以前是彻底静默的，出了「双击 exe 没反应」只能靠猜，所以两个分支都留一行日志。
-                try
+                // 另外给 2 秒重试窗口：万一同名的互斥体是别的程序抢到的（我们的事件根本不存在），
+                // 或者是老版本实例（它的事件在互斥体后面才建），等一下再说，别急着下结论。
+                bool notified = false;
+                string lastError = "";
+                for (int i = 0; i < 20 && !notified; i++)
                 {
-                    using var ev = EventWaitHandle.OpenExisting(ShowEventName + InstanceTag(args));
-                    ev.Set();
+                    try
+                    {
+                        using var ev = EventWaitHandle.OpenExisting(ShowEventName + InstanceTag(args));
+                        ev.Set();
+                        notified = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        lastError = ex.GetType().Name + " " + ex.Message;
+                        Thread.Sleep(100);
+                    }
+                }
+                if (notified)
+                {
                     LogSink.Write("[start] 已有实例在跑：已请求它把面板弹出来");
+                    showEvent?.Dispose();
+                    return 0;
                 }
-                catch (Exception ex)
-                {
-                    LogSink.Write("[start] 已有实例在跑，但通知它失败: " + ex.GetType().Name + " " + ex.Message);
-                }
-                return 0;
+
+                // 抢不到互斥体、又等不到我们自己的唤醒事件：多半是别的程序占了同名内核对象，
+                // 或者上一份刚好卡在「建互斥体之后、建事件之前」的极端时序（0.6.2 及更早的老版本）。
+                // 这里以前是直接退出（=「双击毫无反应」），现在照常起来，至少用户能看到面板；
+                // 代价是这种罕见情形下可能多出一个托盘图标，所以日志里写清楚。
+                LogSink.Write("[start] 互斥体被占，但 2 秒内没等到本程序的唤醒事件（" + lastError +
+                              "）：按独立实例照常启动");
+                try { _single.Dispose(); } catch { }
+                _single = null;
             }
         }
-
-        // 诊断模式连这个也不建：真机那份在跑时，低权限进程连同名事件都打不开
-        EventWaitHandle? showEvent = Has(args, "--standalone")
-            ? null
-            : new EventWaitHandle(false, EventResetMode.AutoReset, ShowEventName + InstanceTag(args));
 
         // 上一次更新留下的 .download / .old 顺手清掉（有残留就说明刚更新过）
         Updater.CleanupStale();
@@ -201,6 +233,20 @@ internal static class Program
         };
 
         var settings = Settings.Load();
+
+        // 密钥落地收紧（issue #11 中危）：settings.json 里每台充电器 12 字节 token，
+        // session.json 里 ssecurity / service_token。老版本两样都是明文写在 exe 同目录，
+        // 绿色版一般就扔在 D:\KTK 这种人人都能读的地方，拷走文件夹密钥就跟着走。
+        // 这里做三件事：① 老版本留在 exe 旁边的 session.json 搬去 %LOCALAPPDATA%\CuktechTray\ 并删掉；
+        // ② 以后每次 Save 写完都收紧 settings.json 的 ACL（Settings.Written 回调）；
+        // ③ 现有的 settings.json / session.json / logs 目录（日志里带设备 MAC）立刻收一次。
+        // 全是尽力而为：只读目录、FAT32、组策略限制都可能失败，失败只记一行 [secret] 日志。
+        SecretFile.MigrateLegacySession();
+        Settings.Written = SecretFile.Harden;
+        SecretFile.Harden(Settings.FilePath);
+        SecretFile.Harden(SecretFile.SessionPath());
+        SecretFile.HardenDirectory(Path.Combine(AppContext.BaseDirectory, "logs"));
+
         if (Has(args, "--pin"))
         {
             settings.PanelPinned = true;
@@ -280,7 +326,9 @@ internal static class Program
                         System.Globalization.CultureInfo.InvariantCulture, out float v)) dockScale = v;
             }
             if (dockScale > 0f) dock.ForceScale(dockScale);
-            dock.SetDemoSnapshot(DemoSnapshot(PanelWindow.Tab.Read));
+            // 假数据要看 --render-demo（PR #12 审查 M5）：以前无条件塞，光跑 --render-dock 也会画出
+            // 「已连接 6.0 W」，跟空数据的排版对不上，存进基线就成了假基线。
+            if (Has(args, "--render-demo")) dock.SetDemoSnapshot(DemoSnapshot(PanelWindow.Tab.Read));
             string dockTag = dockScale > 0f
                 ? "-x" + dockScale.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture).Replace(".", "")
                 : "";

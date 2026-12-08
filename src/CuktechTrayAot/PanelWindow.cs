@@ -119,6 +119,13 @@ internal sealed class PanelWindow : WinBase
     /// <summary>现在屏幕上就是那颗浮球，不是展开的面板，也不是悬停预览。</summary>
     public bool ShowingBall => Visible && BallChrome;
 
+    /// <summary>
+    /// 贴着边、而且现在就是整块展开的样子（不是球、也不是悬停预览）。
+    /// 菜单文案要用这个而不是 EdgeCollapsed（PR #12 审查 M2）：_collapsed 记的是「静息态」，
+    /// 用户点开球看着的时候它仍是 true，菜单就会写着「展开贴边浮球」而面板明明已经展开。
+    /// </summary>
+    public bool ExpandedNow => _dock != DockEdge.None && !BallChrome;
+
     /// <summary>贴边或收起状态变了，TrayApp 负责写进 settings.json。</summary>
     public event Action? DockChanged;
 
@@ -169,13 +176,13 @@ internal sealed class PanelWindow : WinBase
 
     protected override void OnDpiChanged(float scale, Native.RECT suggested)
     {
-        ApplyScale();
+        ApplyScale(suggested);
     }
 
     /// <summary>字体量化基准：真机是窗口 DPI 缩放；--render-scale 诊断渲染时由外部指定 1.25。</summary>
     private float _fontBase;
 
-    private void ApplyScale()
+    private void ApplyScale(Native.RECT suggested = default)
     {
         DisposeFonts();
         float s = Scale;
@@ -199,17 +206,31 @@ internal sealed class PanelWindow : WinBase
         _fBall = GdiFont.Create("Segoe UI", 15, s, bold: true, fontBase: fb);
         _fBallUnit = GdiFont.Create("Segoe UI", 9, s, fontBase: fb);
         LogSink.Write("[panel] fonts ok");
-        if (_dock != DockEdge.None && (BallChrome || _peek || _hold))
+        // 只要贴着边，一律交给 ApplyDockLayout 重排（PR #12 审查 H1）。
+        // 以前这里写的是「球 / 悬停预览 / 临时展开」这三种情况才重排，漏掉了最普通的一种：
+        // 贴边 + 静息展开。DPI 一变只改尺寸不改位置，贴右边的面板左缘留在旧位置、宽度变大，
+        // 右边缘就被推出屏幕；贴左边遇到缩放变小时反过来留一条缝，而且之后没有任何代码会补。
+        if (_dock != DockEdge.None)
+        {
+            // 贴边时位置由工作区决定，系统建议的那个矩形直接用不上（尺寸也是按我们的设计稿算的）
             ApplyDockLayout(show: Visible, activate: false);
+        }
         else
-            Native.SetWindowPos(Hwnd, IntPtr.Zero, 0, 0, S(DesignW), S(DesignH),
-                Native.SWP_NOMOVE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
-        LogSink.Write("[panel] pos ok");
-        // 圆角是用窗口 region 裁出来的，不是画出来的：双缓冲走的是屏幕兼容 DDB（没有 alpha
-        // 通道），Paint 只铺一块圆角背景，矩形窗口的四个角就会露出底色（0.4.2 之前就是这样，
-        // 用户看到的是「圆角外补了四个黑角」）。贴边浮球的圆形 region 在 ApplyDockLayout 里另设。
-        if (!(_dock != DockEdge.None && (BallChrome || _peek || _hold)))
+        {
+            // 没贴边：位置是用户自己拖的，就用系统建议的矩形（审查 M6）。
+            // 以前把 suggested 整个丢掉，跨屏、改缩放之后面板会「字变大了但位置没动」，
+            // 一半探到屏幕外或者跟任务栏叠在一起。
+            bool useSuggested = suggested.Right > suggested.Left && suggested.Bottom > suggested.Top;
+            Native.SetWindowPos(Hwnd, IntPtr.Zero,
+                useSuggested ? suggested.Left : 0, useSuggested ? suggested.Top : 0,
+                S(DesignW), S(DesignH),
+                (useSuggested ? 0 : (int)Native.SWP_NOMOVE) | (int)Native.SWP_NOZORDER | (int)Native.SWP_NOACTIVATE);
+            // 圆角是用窗口 region 裁出来的，不是画出来的：双缓冲走的是屏幕兼容 DDB（没有 alpha
+            // 通道），Paint 只铺一块圆角背景，矩形窗口的四个角就会露出底色（0.4.2 之前就是这样，
+            // 用户看到的是「圆角外补了四个黑角」）。贴边浮球的圆形 region 在 ApplyDockLayout 里另设。
             SetRoundedRegion(RadiusPx);
+        }
+        LogSink.Write("[panel] pos ok");
         LogSink.Write("[panel] region r=" + S(14) + " w=" + Width + " h=" + Height);
         Invalidate();
     }
@@ -366,7 +387,23 @@ internal sealed class PanelWindow : WinBase
         var numRect = _snap.Connected
             ? new Rectangle(S(2), S(8), Math.Max(1, Width - S(4)), S(28))
             : new Rectangle(S(2), S(12), Math.Max(1, Width - S(4)), S(32));
-        GdiText.Draw(g, num, _fBall, numColor, numRect, TextAnchor.Center);
+        // 球是个圆形 region，文字一溢出就被直接切掉半个数字（PR #12 审查 L4）。
+        // 正常情况「6.0 / 99.9」装得下，但字体回退、系统里换了等宽字体、OEM 放大字体都可能撑破，
+        // 所以这里量一次，装不下就把字号按比例降下来。
+        int avail = Math.Max(1, Width - S(8));
+        int numW = MeasureText(g, num, _fBall);
+        if (numW > avail)
+        {
+            float shrunk = 15f * Math.Max(0.55f, avail / (float)numW);
+            var small = GdiFont.Create("Segoe UI", shrunk, Scale, bold: true,
+                fontBase: _fontBase > 0f ? _fontBase : Scale);
+            try { GdiText.Draw(g, num, small, numColor, numRect, TextAnchor.Center); }
+            finally { small.Dispose(); }
+        }
+        else
+        {
+            GdiText.Draw(g, num, _fBall, numColor, numRect, TextAnchor.Center);
+        }
         if (_snap.Connected)
             GdiText.Draw(g, "W", _fBallUnit, Dim, new Rectangle(S(2), S(34), Math.Max(1, Width - S(4)), S(16)), TextAnchor.Center);
     }
@@ -1457,12 +1494,17 @@ internal sealed class PanelWindow : WinBase
 
     public void HideNow(string why, bool force = false)
     {
-        if (!force && _collapsed && _dock != DockEdge.None)
+        // 「固定」的判断必须排在最前面（PR #12 审查 H4）：以前收起分支在前面，
+        // 固定面板一旦被要求收起，就会被缩成一颗浮球 —— 固定与浮球是互斥的两个意思。
+        if (Pinned && !force) return;
+        if (!force && _dock != DockEdge.None)
         {
+            // 贴着边的面板「收起来」= 缩回浮球，不是彻底隐藏。
+            // 以前这里还要求 _collapsed（已经是球），于是「贴边 + 静息展开」落到下面的 SW_HIDE，
+            // 系统进入「没有球、也没有面板」的状态，用户只剩菜单里的「重置位置」能救（审查 H3）。
             if (!ShowingBall) TuckToBall(why, stamp: true);
             return;
         }
-        if (Pinned && !force) return;
         if (!Visible) return;
         LastAutoHiddenAt = DateTime.UtcNow;
         Native.ShowWindow(Hwnd, Native.SW_HIDE);
@@ -1529,7 +1571,10 @@ internal sealed class PanelWindow : WinBase
         {
             var centered = EdgeDock.Place(_dock, true, int.MinValue, S(DesignW), S(DesignH), S(EdgeDock.BallDip), work);
             int step = S(EdgeDock.BallDip) + S(8);
-            _along = (_dock is DockEdge.Left or DockEdge.Right ? centered.Y : centered.X) + slot * step;
+            int baseAlong = _dock is DockEdge.Left or DockEdge.Right ? centered.Y : centered.X;
+            // 多台一起贴同一条边时按序号错开。以前是单向累加，单向叠到尽头会被 FitAlong 全夹到同一处，
+            // 两颗球叠成一颗（PR #12 审查 L2）；现在奇数号往上/往左、偶数号往下/往右分头走。
+            _along = baseAlong + (slot % 2 == 1 ? -1 : 1) * (((slot + 1) / 2) * step);
         }
         ApplyDockLayout(show: true, activate: false);
         LogSink.Write("[panel] ball " + EdgeDock.ToKey(_dock) + " along=" + _along);
@@ -1595,6 +1640,8 @@ internal sealed class PanelWindow : WinBase
         SetRoundedRegion(RadiusPx);
         if (Visible) Native.ShowWindow(Hwnd, Native.SW_HIDE);
         Invalidate();
+        // 菜单「重置位置」走这里，以前什么都不打，用户点完面板消失、日志里也没有痕迹（审查 M7）
+        LogSink.Write("[panel] undock（取消贴边并隐藏）");
     }
 
     /// <summary>--render-dock 用：不靠真屏幕，只把绘制状态拨到贴边或浮球。</summary>
@@ -1661,12 +1708,38 @@ internal sealed class PanelWindow : WinBase
 
     private void FinishDrag()
     {
+        if (!IsValid || !Native.GetWindowRect(Hwnd, out var wr) || wr.Width <= 0 || wr.Height <= 0) return;
+
+        // 拖的是浮球（PR #12 审查 H2）：以前这里直接 NotifyDock 就返回，等于「球拖不动也换不了边」——
+        // 拖动过程只更新沿边坐标 _along，_dock 一直是旧值，每帧 EdgeDock.Place 又把另一轴拉回原来的边，
+        // 用户看到的是「往右拖，球横着纹丝不动」。现在照样走「判定落点 → 吸附到最近的边」，
+        // 球不像面板那样能自由飘着（它的定义就是「贴在边上的一颗」），所以吸到最近的边，而不是取消贴边。
         if (BallChrome)
         {
+            int bx = wr.Left + wr.Width / 2, by = wr.Top + wr.Height / 2;
+            if (!TryWorkAt(bx, by, out var bwork)) { NotifyDock(); return; }
+            if (EdgeDock.TrySnap(wr.Left, wr.Top, wr.Width, wr.Height, bwork,
+                    S(EdgeDock.SnapDip), S(EdgeDock.TuckDip), out var bedge, out _))
+            {
+                _dock = bedge;
+            }
+            else
+            {
+                // 拖到屏幕中间：吸到离落点最近的边，别让球停在半空（那样既不像球也没法再拖）
+                _dock = EdgeDock.Nearest(wr.Left, wr.Top, wr.Width, wr.Height, bwork);
+                FootOverride("浮球总是贴着屏幕边，已经吸到" + EdgeDock.SideName(_dock));
+            }
+            _seedX = bx;
+            _seedY = by;
+            _along = _dock is DockEdge.Left or DockEdge.Right ? wr.Top : wr.Left;
+            _collapsed = true;
+            _peek = false;
+            _hold = false;
+            ApplyDockLayout(show: true, activate: false);
+            LogSink.Write("[panel] drag-ball -> " + EdgeDock.ToKey(_dock) + " along=" + _along);
             NotifyDock();
             return;
         }
-        if (!IsValid || !Native.GetWindowRect(Hwnd, out var wr) || wr.Width <= 0 || wr.Height <= 0) return;
         int cx = wr.Left + wr.Width / 2;
         int cy = wr.Top + wr.Height / 2;
         if (!TryWorkAt(cx, cy, out var work)) return;
@@ -1679,16 +1752,22 @@ internal sealed class PanelWindow : WinBase
             _seedY = cy;
             _along = edge is DockEdge.Left or DockEdge.Right ? wr.Top : wr.Left;
             _dock = edge;
+            // 固定住的面板不收成浮球（PR #12 审查 H4）：固定 = 「失焦不收、我要它一直在」，
+            // 变成一颗小球既违背这个意思，菜单里「固定面板」还打着勾，用户完全无从理解。
+            // 固定的时候拖到边缘外只是「贴到边上、仍然是整块」。
+            bool tuckNow = tuck && !Pinned;
+            if (tuck) _collapsed = tuckNow;              // 拖到边缘外：能收就收成球，固定的话保持整块
+            else if (prev == DockEdge.None) _collapsed = false;
             if (tuck)
             {
-                _collapsed = true;
                 _peek = false;
                 _hold = false;
                 ApplyDockLayout(show: true, activate: false);
+                if (!tuckNow) FootOverride("已贴到" + EdgeDock.SideName(edge) + "（已固定，不收成浮球）");
+                LogSink.Write("[panel] snap " + EdgeDock.ToKey(edge) + " tuck=" + tuck + " pinned=" + Pinned);
                 NotifyDock();
                 return;
             }
-            if (prev == DockEdge.None) _collapsed = false;
             _peek = false;
             ApplyDockLayout(show: true, activate: false);
             if (prev == DockEdge.None)
@@ -1730,6 +1809,7 @@ internal sealed class PanelWindow : WinBase
         _hold = false;
         if (_collapsed && _dock != DockEdge.None)
             ApplyDockLayout(show: true, activate: false);
+        LogSink.Write("[panel] unpeek dock=" + EdgeDock.ToKey(_dock));
     }
 
     private void TuckToBall(string why, bool stamp)
@@ -1770,10 +1850,26 @@ internal sealed class PanelWindow : WinBase
         DockChanged?.Invoke();
     }
 
+    // 贴边布局失败的路径以前一声不响（PR #12 审查 M7）：真机上「球不见了 / 面板没贴边」时，
+    // app.log 里只剩上一次成功的 dock=，看不出这次到底是跳过了还是窗口失效。
+    // 同一个原因一秒一条，免得 --render 那种每秒重绘把日志刷爆。
+    private string _lastSkipWhy = "";
+    private DateTime _lastSkipAt;
+
+    private void LogDockSkip(string why)
+    {
+        var now = DateTime.UtcNow;
+        if (why == _lastSkipWhy && (now - _lastSkipAt).TotalMilliseconds < 1000) return;
+        _lastSkipWhy = why;
+        _lastSkipAt = now;
+        LogSink.Write("[panel] dock-layout 跳过 why=" + why);
+    }
+
     private void ApplyDockLayout(bool show, bool activate)
     {
-        if (_dock == DockEdge.None || !IsValid) return;
-        if (!TryDockWork(out var work)) return;
+        if (_dock == DockEdge.None) { LogDockSkip("none"); return; }
+        if (!IsValid) { LogDockSkip("invalid"); return; }
+        if (!TryDockWork(out var work)) { LogDockSkip("nowork seed=" + _seedX + "," + _seedY); return; }
         MaterializeAlong(work);
         bool ball = BallChrome;
         int fullW = S(DesignW), fullH = S(DesignH), ballPx = S(EdgeDock.BallDip);
@@ -1784,7 +1880,12 @@ internal sealed class PanelWindow : WinBase
         Height = lay.H;
         int z = WantsTopMost ? Native.HWND_TOPMOST : Native.HWND_NOTOPMOST;
         Native.SetWindowPos(Hwnd, new IntPtr(z), lay.X, lay.Y, lay.W, lay.H, Native.SWP_NOACTIVATE);
-        int rad = ball ? Math.Max(1, Math.Min(lay.W, lay.H) / 2) : RadiusPx;
+        // 尺寸要重读（PR #12 审查 M1）：跨 DPI 的 SetWindowPos 会同步派发 WM_DPICHANGED，
+        // 内层 ApplyScale 已经按新缩放又排过一遍，Width/Height 也跟着改了。
+        // 这里若还拿外层算出来的 lay 设 region，圆形 region 就会比窗口小一圈，球被切成方角。
+        int rw = Width > 0 ? Width : lay.W;
+        int rh = Height > 0 ? Height : lay.H;
+        int rad = ball ? Math.Max(1, Math.Min(rw, rh) / 2) : RadiusPx;
         SetRoundedRegion(rad);
         if (show)
         {

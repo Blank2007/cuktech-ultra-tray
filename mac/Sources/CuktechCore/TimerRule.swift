@@ -122,6 +122,32 @@ public struct TimerRule: Codable, Equatable, Sendable {
         return "\(comps.month ?? 0) 月 \(comps.day ?? 0) 日"
     }
 
+    // MARK: - 换设备
+
+    /// 重新配对换了设备之后，把这些规则绑的 MAC 迁到新 MAC 上，返回迁移了几条。
+    ///
+    /// 为什么要迁：`deviceMac` 决定这条规则会不会执行（见 `matches(deviceMac:)`），
+    /// 不跟着换的话，重新配对之后「22:30 关 C1」永远不会响 —— 这就是 issue #10 审查里
+    /// 「定时规则仍绑旧 MAC」那一条。
+    ///
+    /// 单设备前提：本程序只认一台充电器，「换了一台」和「同一台重新配对」在配置上
+    /// 分不出来，所以一律按「还是这台」处理。`deviceMac` 为空串的规则本来就不绑设备，
+    /// 不算迁移也不动它；`newMac` 为空串（配置里没配对信息）时原样返回，绝不清空规则。
+    public static func rebind(_ rules: [TimerRule], to newMac: String) -> (rules: [TimerRule], migrated: Int) {
+        let target = newMac.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else { return (rules, 0) }
+        var out = rules
+        var migrated = 0
+        for i in out.indices {
+            let old = out[i].deviceMac
+            if old.isEmpty { continue }
+            if old.caseInsensitiveCompare(target) == .orderedSame { continue }
+            out[i].deviceMac = target
+            migrated += 1
+        }
+        return (out, migrated)
+    }
+
     // MARK: - 到点计算
 
     /// 这条规则是不是给当前这台充电器的（deviceMac 为空表示「谁都行」）。

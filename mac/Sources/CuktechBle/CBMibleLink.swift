@@ -59,8 +59,12 @@ public enum CBLinkError: Error, CustomStringConvertible {
 /// CoreBluetooth 传输层：扫广播解 MAC → 连接 → 按 MIoT 特征名映射到 MibleChannel。
 /// 实现 MibleLink（异步写/订阅），收到的通知交给 MibleSession.handleNotification。
 ///
-/// 线程模型：所有 CB 回调都在同一个串行队列上，状态用 NSLock 保护；
-/// 上层用「等标志位」的方式等待（不用 continuation，避免回调丢失导致挂死）。
+/// 线程模型：`queue` 是唯一一条碰 CoreBluetooth 的串行队列 —— `CBCentralManager` 在它上面创建，
+/// 所有 CB 调用（retrieve / scan / connect / discover / setNotify / readValue / writeValue）
+/// 都用 `onCentralQueue` 派过去，delegate 回调也落在这条队列上（这也是 Apple 的约定：
+/// 传进 init 的队列就是回调队列）。共享状态另外用 NSLock 保护 —— 状态是给上层
+/// `await` 的调用方读的，不在队列里读。
+/// 上层用「等标志位」的方式等待，不用 continuation（避免回调丢失导致挂死）。
 public final class CBMibleLink: NSObject, MibleLink, @unchecked Sendable {
     private static let serviceUUID = CBUUID(string: "FE95")
 
@@ -129,27 +133,27 @@ public final class CBMibleLink: NSObject, MibleLink, @unchecked Sendable {
         }
         // 系统里可能已经连着这台设备（上次没断开就退出、或刚唤醒还没恢复广播），
         // 能接管就接管——省掉一次扫描，也避免「扫不到广播 → 退避 → 再扫」的死循环。
-        if let p = adoptableConnected() {
+        if let p = await adoptableConnected() {
             log("系统里有已连接的设备，直接接管")
             try await finishConnect(p)
             return
         }
         log("蓝牙就绪，开始扫描")
 
-        lock.lock(); central.scanForPeripherals(withServices: [Self.serviceUUID], options: nil); lock.unlock()
+        onCentralQueue { self.central.scanForPeripherals(withServices: [Self.serviceUUID], options: nil) }
         do {
             try await waitUntil(scanTimeout) { self.readFound() != nil }
         } catch {
-            lock.lock(); central.stopScan(); lock.unlock()
+            onCentralQueue { self.central.stopScan() }
             // 扫描这段时间里系统可能刚把残留连接交回来，再看一眼再判死刑。
-            if let p = adoptableConnected() {
+            if let p = await adoptableConnected() {
                 log("扫描超时，但系统里有已连接的设备，直接接管")
                 try await finishConnect(p)
                 return
             }
             throw CBLinkError.deviceNotFound("扫不到 MAC 为 \(macString(mac)) 的广播")
         }
-        lock.lock(); central.stopScan(); lock.unlock()
+        onCentralQueue { self.central.stopScan() }
         guard let p = readFound() else {
             throw CBLinkError.deviceNotFound("扫不到 MAC 为 \(macString(mac)) 的广播")
         }
@@ -158,18 +162,24 @@ public final class CBMibleLink: NSObject, MibleLink, @unchecked Sendable {
     }
 
     /// 接管 / 连上一台具体的设备：装 delegate、等连接、发现服务与特征，
-    /// 最后把 identifier 记下来交给上层存盘。
+    /// 最后只在内存里记下 identifier —— 落盘要等认证成功（见 confirmPeripheralIdentity）。
     private func finishConnect(_ p: CBPeripheral) async throws {
-        lock.lock()
-        peripheral = p
-        p.delegate = self
-        servicesDiscovered = false
-        charsDiscovered = false
-        chars.removeAll()
-        let already = (p.state == .connected)
-        connected = already
-        if !already { central.connect(p, options: nil) }
-        lock.unlock()
+        // 装 delegate 与发起连接都得在 queue 上：delegate 回调也回这条队列。
+        let already = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
+            queue.async {
+                self.lock.lock()
+                self.peripheral = p
+                self.servicesDiscovered = false
+                self.charsDiscovered = false
+                self.chars.removeAll()
+                let already = (p.state == .connected)
+                self.connected = already
+                self.lock.unlock()
+                p.delegate = self
+                if !already { self.central.connect(p, options: nil) }
+                cont.resume(returning: already)
+            }
+        }
 
         if !already {
             do {
@@ -180,19 +190,31 @@ public final class CBMibleLink: NSObject, MibleLink, @unchecked Sendable {
         }
 
         log("已连接，找服务")
-        lock.lock(); p.discoverServices([Self.serviceUUID]); lock.unlock()
+        onCentralQueue { p.discoverServices([Self.serviceUUID]) }
         try await waitUntil(10) { self.readServicesDiscovered() }
         guard let svc = readService() else { throw CBLinkError.characteristicMissing("FE95 服务") }
 
-        lock.lock(); p.discoverCharacteristics(nil, for: svc); lock.unlock()
+        onCentralQueue { p.discoverCharacteristics(nil, for: svc) }
         try await waitUntil(10) { self.readCharsDiscovered() }
         log("特征齐了：\(readCharNames())")
 
-        // 记住这台设备：下次（比如系统唤醒后）按 identifier 认人，不用再靠广播。
-        if preferredIdentifier != p.identifier {
-            preferredIdentifier = p.identifier
-            onPeripheralIdentified?(p.identifier)
-        }
+        // 这台是本次连上的设备，先在内存里记一下（`preferred` 只是进程内状态）。
+        // **不**在这里通知上层存盘：认证可能失败，认证前把 identifier 写进 config.json 会把
+        // 「扫错 / 接管错的设备」记成用户自己的设备（issue #10 审查）。存盘见
+        // `confirmPeripheralIdentity()`，由上层在认证成功后调用。
+        lock.lock(); preferred = p.identifier; lock.unlock()
+    }
+
+    /// 认证成功之后由上层调用：这时候才把「这台就是你的设备」交给上层存进 config.json。
+    /// 认证之前一律不通知 —— 扫错或接管到别的 FE95 设备（手环 / 传感器）时，
+    /// 那个错的 identifier 也就不会落盘。
+    public func confirmPeripheralIdentity() {
+        lock.lock()
+        let current = peripheral
+        if let current { preferred = current.identifier }
+        lock.unlock()
+        guard let current = current else { return }
+        onPeripheralIdentified?(current.identifier)
     }
 
     /// 断掉上一轮留下的连接（不动 central 本身）。
@@ -211,7 +233,7 @@ public final class CBMibleLink: NSObject, MibleLink, @unchecked Sendable {
 
         guard let old = old, old.state != .disconnected else { return }
         log("发现上一轮的残留连接，先断开")
-        central.cancelPeripheralConnection(old)
+        onCentralQueue { self.central.cancelPeripheralConnection(old) }
         do {
             try await waitUntil(3) { old.state == .disconnected }
             log("残留连接已断开")
@@ -220,20 +242,43 @@ public final class CBMibleLink: NSObject, MibleLink, @unchecked Sendable {
         }
     }
 
-    /// 系统里已经连接着的设备。有 identifier 就认它；没有的话，
-    /// 只有「唯一一台」才敢接管——同时连着好几台时盲选会连到别的设备上。
-    private func adoptableConnected() -> CBPeripheral? {
+    /// 系统里已经连接着的设备。
+    ///
+    /// 判定规则（issue #10 审查改过一次，别退回去）：
+    /// - **保存过 identifier**：只认这一台。它不在列表里就返回 nil，交给调用方去扫描并按广播
+    ///   MAC 核对 —— 以前这里会退化成「列表里只有一台就接管」，于是把用户手环 / 传感器的
+    ///   identifier 当成本机充电器写进了 config.json。
+    /// - **没保存过 identifier**（首次配对、老配置）：只有「已连接的 FE95 恰好一台」才敢接管，
+    ///   同时连着好几台时盲选会连到别的设备上。
+    private func adoptableConnected() async -> CBPeripheral? {
         let wanted = preferredIdentifier
-        let known = central.retrieveConnectedPeripherals(withServices: [Self.serviceUUID])
-        guard !known.isEmpty else { return nil }
-        if let w = wanted, let hit = known.first(where: { $0.identifier == w }) { return hit }
-        return known.count == 1 ? known[0] : nil
+        let known: [CBPeripheral] = await withCheckedContinuation { cont in
+            queue.async {
+                cont.resume(returning: self.central.retrieveConnectedPeripherals(withServices: [Self.serviceUUID]))
+            }
+        }
+        guard let pick = Self.pickAdoptable(preferred: wanted,
+                                           connected: known.map { $0.identifier }) else {
+            if let w = wanted, !known.isEmpty, !known.contains(where: { $0.identifier == w }) {
+                log("保存过的设备（\(w.uuidString)）这次不在系统已连接列表里，改按广播 MAC 扫描")
+            }
+            return nil
+        }
+        return known.first { $0.identifier == pick }
+    }
+
+    /// `adoptableConnected` 的判定本体。抽成 static 纯函数是为了能在
+    /// `CuktechBleTests` 里单测 —— 那里拿不到真的 CBCentralManager。
+    public static func pickAdoptable(preferred: UUID?, connected: [UUID]) -> UUID? {
+        guard !connected.isEmpty else { return nil }
+        if let preferred = preferred { return connected.first { $0 == preferred } }
+        return connected.count == 1 ? connected[0] : nil
     }
 
     /// 彻底收摊：停扫描 + 断连接。丢弃这个 link 之前调用，
     /// 否则残留连接会一直占着设备（下次就扫不到广播了）。
     public func shutdown() {
-        lock.lock(); central.stopScan(); lock.unlock()
+        onCentralQueue { self.central.stopScan() }
         disconnect()
     }
 
@@ -244,7 +289,7 @@ public final class CBMibleLink: NSObject, MibleLink, @unchecked Sendable {
         connected = false
         chars.removeAll()
         lock.unlock()
-        if let p = p { central.cancelPeripheralConnection(p) }
+        if let p = p { onCentralQueue { self.central.cancelPeripheralConnection(p) } }
     }
 
     public var isConnected: Bool { readConnected() }
@@ -259,7 +304,7 @@ public final class CBMibleLink: NSObject, MibleLink, @unchecked Sendable {
         lock.unlock()
         guard let ch = ch else { return nil }
 
-        p.readValue(for: ch)
+        onCentralQueue { p.readValue(for: ch) }
         do {
             try await waitUntil(timeout) { self.readFirmwareDone() }
         } catch {
@@ -285,7 +330,7 @@ public final class CBMibleLink: NSObject, MibleLink, @unchecked Sendable {
 
         if ch.properties.contains(.notify) || ch.properties.contains(.indicate) {
             lock.lock(); notifyState[channel] = false; lock.unlock()
-            p.setNotifyValue(true, for: ch)
+            onCentralQueue { p.setNotifyValue(true, for: ch) }
             try await waitUntil(5) { self.readNotify(channel) }
         }
     }
@@ -293,7 +338,7 @@ public final class CBMibleLink: NSObject, MibleLink, @unchecked Sendable {
     public func unsubscribe(_ channel: MibleChannel) async throws {
         guard let ch = characteristic(channel), let p = currentPeripheral() else { return }
         lock.lock(); notifyState[channel] = false; lock.unlock()
-        p.setNotifyValue(false, for: ch)
+        onCentralQueue { p.setNotifyValue(false, for: ch) }
     }
 
     public func write(_ channel: MibleChannel, _ data: [UInt8]) async throws {
@@ -301,7 +346,7 @@ public final class CBMibleLink: NSObject, MibleLink, @unchecked Sendable {
         guard let p = currentPeripheral() else { throw CBLinkError.connectFailed("还没连上") }
 
         let type: CBCharacteristicWriteType = ch.properties.contains(.write) ? .withResponse : .withoutResponse
-        let limit = max(20, p.maximumWriteValueLength(for: type))
+        let limit = await maximumWriteLength(p, type)
         var offset = 0
         while offset < data.count {
             let n = min(limit, data.count - offset)
@@ -313,7 +358,7 @@ public final class CBMibleLink: NSObject, MibleLink, @unchecked Sendable {
             expected = 1
             lock.unlock()
 
-            p.writeValue(chunk, for: ch, type: type)
+            onCentralQueue { p.writeValue(chunk, for: ch, type: type) }
             if type == .withResponse {
                 try await waitUntil(4) { self.readWriteDone() >= expected }
                 lock.lock(); let errs = writeErrors; lock.unlock()
@@ -355,6 +400,23 @@ public final class CBMibleLink: NSObject, MibleLink, @unchecked Sendable {
     }
 
     private func log(_ s: String) { onLog?(s) }
+
+    /// 所有碰 CoreBluetooth 的调用都从这儿派到 `queue` 上 —— 那条串行队列才是
+    /// `CBCentralManager` 的归属队列（init 里传给它的就是这条）。
+    /// 用 async 而不是 sync：调用方本来就不在队列上跑，async 天然不会死锁；
+    /// 队列内部也绝不调用它等自己。
+    private func onCentralQueue(_ body: @escaping () -> Void) {
+        queue.async(execute: body)
+    }
+
+    /// `maximumWriteValueLength(for:)` 也是 CBPeripheral 上的查询，同样派回队列再问。
+    /// 下限按 20 字节算：BLE 老协议栈的默认 ATT MTU 就是这个数。
+    private func maximumWriteLength(_ p: CBPeripheral, _ type: CBCharacteristicWriteType) async -> Int {
+        let n: Int = await withCheckedContinuation { cont in
+            queue.async { cont.resume(returning: p.maximumWriteValueLength(for: type)) }
+        }
+        return max(20, n)
+    }
 
     private func name(of ch: MibleChannel) -> String {
         switch ch {

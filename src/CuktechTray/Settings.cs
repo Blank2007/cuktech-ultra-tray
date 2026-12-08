@@ -434,12 +434,28 @@ internal sealed class Settings
         return p;
     }
 
+    /// <summary>
+    /// 配置写完之后回调一次（参数是真实落盘路径）。
+    /// AOT 版把它接到 SecretFile.Harden 上：settings.json 里有每台充电器的 12 字节 token，
+    /// 写完之后把文件的 ACL 收紧成「只有当前用户」（issue #11 中危）。
+    /// 放在这里而不是直接调用，是因为这份 Settings.cs 是两个版（归档的 WinForms 与 AOT）共用的，
+    /// 只有 AOT 版有 SecretFile。默认 null，谁需要谁接。
+    /// </summary>
+    public static Action<string>? Written;
+
     public void Save()
     {
         try
         {
             SyncPrimary();
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, SettingsJsonContext.Default.Settings));
+            string json = JsonSerializer.Serialize(this, SettingsJsonContext.Default.Settings);
+            string path = FilePath;
+            // 先写临时文件再整体替换：直接覆盖写的话，写到一半断电/被结束进程会留下半截 JSON，
+            // 下次启动读不出来等于配置全丢（设备、token、面板位置全要重配）。
+            string tmp = path + ".tmp";
+            File.WriteAllText(tmp, json);
+            File.Move(tmp, path, overwrite: true);
+            try { Written?.Invoke(path); } catch { /* 收紧权限失败不影响功能 */ }
         }
         catch { /* 只读目录下静默失败，不影响运行 */ }
     }

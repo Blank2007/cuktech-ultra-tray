@@ -21,6 +21,10 @@ enum UpdateChecker {
 
     private static let releasesAPI = URL(string: "https://api.github.com/repos/Blank2007/cuktech-ultra-tray/releases?per_page=20")!
 
+    /// 日志出口（`TrayController.init` 里接到 `tray.log`）。只有「跳过一条不认识的下载地址」
+    /// 这类异常才会写，正常检查更新不写日志 —— 用户点一次不该多一行。
+    static var logHandler: ((String) -> Void)?
+
     /// 用自定义枚举而不是 `Result<_, String>`：Result 的失败类型必须实现 Error。
     enum Outcome {
         case found(Release)
@@ -59,19 +63,58 @@ enum UpdateChecker {
 
         for rel in list {
             if (rel["draft"] as? Bool) == true { continue }
+            // 跳过预发布：beta 也是正式资产名（CuktechTray-0.1.3-mac.zip），
+            // 只看 draft 会把 beta 当正式版推给所有人（issue #10 审查）。
+            if (rel["prerelease"] as? Bool) == true {
+                let tag = (rel["tag_name"] as? String) ?? "(无 tag)"
+                log("跳过预发布 \(tag)")
+                continue
+            }
             guard let assets = rel["assets"] as? [[String: Any]] else { continue }
             for a in assets {
                 guard let name = a["name"] as? String,
                       let ver = macVersion(inAssetName: name) else { continue }
+                let raw = (a["browser_download_url"] as? String) ?? ""
+                guard let assetURL = safeDownloadURL(raw) else {
+                    // 地址不合法就当这条记录坏了：既不拿它当更新，也不下别的资产。
+                    log("资产 \(name) 的下载地址不是 GitHub 的 https 地址，当作没有更新")
+                    continue
+                }
                 return .found(Release(
                     version: ver,
                     pageURL: (rel["html_url"] as? String).flatMap(URL.init(string:)),
-                    assetURL: (a["browser_download_url"] as? String).flatMap(URL.init(string:)),
+                    assetURL: assetURL,
                     publishedAt: rel["published_at"] as? String
                 ))
             }
         }
         return .failed("还没有发过 mac 版")
+    }
+
+    /// 下载地址白名单：只认 `https` + GitHub 自己的主机。
+    ///
+    /// 为什么要挑：这个地址是"点一下就下载并解压"的目标，API 返回什么就得下什么的话，
+    /// 账号被盗 / 中间人就能把任意 URL 塞进来（issue #10 审查）。
+    /// 允许的主机：
+    /// - `github.com` —— Release 资产的规范地址，会 302 到下面那个 CDN
+    /// - `api.github.com`、`uploads.github.com` —— API 自己给的地址也走这两个域名
+    /// - `objects.githubusercontent.com`、`*.githubusercontent.com` —— 实际给文件字节的 CDN
+    static func safeDownloadURL(_ raw: String) -> URL? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let url = URL(string: trimmed),
+              url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased() else { return nil }
+        if host == "github.com" || host == "api.github.com" || host == "uploads.github.com" {
+            return url
+        }
+        if host == "objects.githubusercontent.com" { return url }
+        if host.hasSuffix(".githubusercontent.com") { return url }
+        return nil
+    }
+
+    private static func log(_ line: String) {
+        logHandler?("[update] \(line)")
     }
 
     /// `CuktechTray-0.1.0-mac.zip` → `0.1.0`
@@ -295,6 +338,19 @@ final class AboutController: NSObject, NSWindowDelegate {
         // 自动查会让「只是看一眼版本号」也吃配额，还容易撞上限流。
         // 想查就点「检查更新」。
         fitWindow(animated: false)
+    }
+
+    // MARK: - 再次点 Dock / 访达图标
+
+    /// 这个窗口现在是不是摆在用户眼前（`TrayController.handleReopen` 用它决定要不要抢戏）。
+    var isWindowVisible: Bool { window?.isVisible ?? false }
+
+    /// 把窗口顶到前面：再次点 Dock 图标时用。只前置、不重建内容 ——
+    /// `show()` 会重置表单 / 重新读设备，那不是「再点一下图标」该有的副作用。
+    func bringToFront() {
+        guard let win = window else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        win.makeKeyAndOrderFront(nil)
     }
 
     private func makeWindow() -> NSWindow {

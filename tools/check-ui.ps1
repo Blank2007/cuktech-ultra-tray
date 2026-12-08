@@ -98,6 +98,7 @@ $runs = @(
     @{ name = "render-timer";    args = @("--render-timer", "--render-scale=1.25") },
     @{ name = "render-wizard";   args = @("--render-wizard", "--render-scale=1.25") },
     @{ name = "render-number";   args = @("--render-number", "--render-scale=1.25") },
+    @{ name = "render-dock";     args = @("--render-dock", "--render-demo", "--render-scale=1.25") },
     @{ name = "probe-taskbar";   args = @("--probe-taskbar") }
 )
 

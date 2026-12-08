@@ -230,6 +230,22 @@ internal static class EdgeDock
         Check("nearest top when horizontal is farther", Nearest(700, 0, fw, fh, work) == DockEdge.Top);
         Check("nearest empty", Nearest(0, 0, fw, fh, new WorkArea(0, 0, 0, 0)) == DockEdge.Right);
 
+        // 负坐标屏（PR #12 审查 L1）：左边那块屏的工作区是 (-1920,0,0,1040)，上面那块是 (0,-1080,1920,0)。
+        // 代码里全用相对坐标（x - work.Left 之类），本来就该支持；没有断言的话，下一个人加一句
+        // Math.Max(0, …) 就会把左边那块屏的浮球粘到主屏左边缘，而且没人发现。
+        var leftScreen = new WorkArea(-1920, 0, 0, 1040);
+        var leftBall = Place(DockEdge.Left, true, 200, fw, fh, ball, leftScreen);
+        Check("negative work area: ball hugs the left screen's own left edge", leftBall.X == -1920 && leftBall.Y == 200);
+        var leftSnap = TrySnap(-1910, 300, fw, fh, leftScreen, SnapDip, TuckDip, out var eNeg, out bool tNeg);
+        Check("negative work area: snapping works", leftSnap && eNeg == DockEdge.Left && !tNeg);
+        var rightScreen = new WorkArea(1920, 0, 3840, 1040);
+        var rightScreenBall = Place(DockEdge.Right, true, 100, fw, fh, ball, rightScreen);
+        Check("second screen on the right", rightScreenBall.X == 3840 - ball && rightScreenBall.Y == 100);
+        var topScreen = new WorkArea(0, -1080, 1920, 0);
+        var topScreenBall = Place(DockEdge.Top, true, 300, fw, fh, ball, topScreen);
+        Check("screen above the primary", topScreenBall.Y == -1080 && topScreenBall.X == 300);
+        Check("nearest picks the closer screen side", Nearest(-1900, 400, fw, fh, leftScreen) == DockEdge.Left);
+
         if (bad == 0) sb.Append("ok");
         report = sb.ToString().TrimEnd();
         return bad == 0;

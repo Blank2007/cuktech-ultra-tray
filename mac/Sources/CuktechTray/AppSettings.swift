@@ -86,14 +86,26 @@ public struct AppSettings: Codable, Sendable {
               let s = try? JSONDecoder().decode(AppSettings.self, from: data) else {
             return AppSettings()
         }
+        // 老版本存下来的 config.json 是默认的 0644（含 token），读一次顺手收紧一次。
+        restrictPermissions(fileURL)
         return s
     }
 
+    /// 写 config.json。里面有蓝牙 token，是这个程序唯一的凭据，所以落盘后
+    /// 立刻把权限收成 `0600`（仅本人可读写）—— 默认的 `0644` 在共享 Mac 上
+    /// 别的用户也能读（issue #10 审查的低危项）。
     public func save() throws {
         try FileManager.default.createDirectory(at: AppSettings.directory, withIntermediateDirectories: true)
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         try enc.encode(self).write(to: AppSettings.fileURL, options: .atomic)
+        AppSettings.restrictPermissions(AppSettings.fileURL)
+    }
+
+    /// 把文件权限改成 `0600`。失败只忽略：某些文件系统（网络盘、FAT 挂载）不支持 POSIX
+    /// 权限，设不上不该让「保存配置」整个失败 —— 那时宁可存下来，也别丢用户配置。
+    static func restrictPermissions(_ url: URL) {
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
     public var macBytes: [UInt8]? {

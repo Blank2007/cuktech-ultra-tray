@@ -163,7 +163,9 @@ public sealed class MibleSession
         if (!CryptographicOperations.FixedTimeEquals(expectedDevHmac, devHmacInfo))
             throw new MibleAuthException("设备 HMAC 校验失败（token 可能不对）");
 
-        T($"密钥派生+设备 HMAC 校验通过，dev_key={Convert.ToHexString(_devKey).ToLowerInvariant()}");
+        // 密钥本身绝不进日志（issue #11 中危：以前这里把 dev_key 的十六进制整串写进 logs\app.log，
+        // 日志随手发给别人 = 设备密钥外泄）。只留一句「过了」。排查用得上的是长度和结果，不是内容。
+        T("密钥派生+设备 HMAC 校验通过（dev_key 不写日志）");
         var ourHmac = HMACSHA256.HashData(_appKey, salt);
 
         await _link.WriteAsync(MibleChannel.AuthData, CmdSendInfo, ct);

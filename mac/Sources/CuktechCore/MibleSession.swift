@@ -253,7 +253,9 @@ public final class MibleSession: @unchecked Sendable {
             throw MibleError.auth("设备 HMAC 校验失败（token 可能不对）")
         }
 
-        t("密钥派生+设备 HMAC 校验通过 dev_key=\(devKey.hexString)")
+        // 认证日志只记「做了什么、几字节、结果」，**绝不**打印任何密钥 / IV / token：
+        // tray.log 是明文文件，用户排查问题时经常整份发出来（issue #10 审查的中危项）。
+        t("密钥派生完成（dev_key 16 字节、app_key 16 字节、IV 各 4 字节），设备 HMAC 校验通过")
         let ourHmac = MibleCrypto.hmacSHA256(key: appKey, message: salt)
 
         try await link.write(.authData, Self.cmdSendInfo)

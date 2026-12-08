@@ -71,6 +71,25 @@ final class TimerService {
         wakeTimer = nil
     }
 
+    /// 重新配对换了设备：把规则绑的 MAC 一起迁到新 MAC，返回迁移了几条。
+    ///
+    /// `deviceMac` 是 `TrayController.start()` 设进来的，重新配对后不跟着换的话，
+    /// 判定「这条规则是不是给这台充电器的」会一直对着旧 MAC，规则从此不执行
+    /// （issue #10 审查）。单设备前提，所以一律迁到当前 MAC。
+    @discardableResult
+    func rebind(to newMac: String) -> Int {
+        let result = TimerRule.rebind(rules, to: newMac)
+        deviceMac = newMac
+        guard result.migrated > 0 else {
+            onChanged?()
+            return 0
+        }
+        rules = result.rules
+        onRulesChanged?(rules)
+        step()
+        return result.migrated
+    }
+
     // MARK: - 规则增删
 
     func add(_ rule: TimerRule) {

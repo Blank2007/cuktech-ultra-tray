@@ -229,11 +229,14 @@ internal sealed class TrayApp : WinBase
         uint evt = (uint)(lParam.ToInt64() & 0xFFFF);
         switch (evt)
         {
+            // 左键和右键都弹菜单（issue #11 第三节 1）。Windows 上托盘图标左键弹菜单本来就是常态
+            // （音量、网络、电池都是这样），而以前左键是「开关面板」——同一颗图标上有两套习惯，
+            // 用户点一下没看到面板出来就会以为程序死了。现在统一成菜单：
+            // 菜单第一项「显示功率面板」是加粗的默认项，一点就到，还多出「收起面板」可以显式收。
+            // 连点两下不会「闪一下就关」：ShowTrayMenu 对刚关掉的那个菜单有 250ms 去抖。
             case Native.WM_LBUTTONUP:
             case Native.NIN_SELECT:
             case Native.NIN_KEYSELECT:
-                TogglePanel();
-                return true;
             case Native.WM_RBUTTONUP:
             case Native.WM_CONTEXTMENU:
                 ShowTrayMenu();
@@ -321,13 +324,24 @@ internal sealed class TrayApp : WinBase
                 if (dead > 0 || _panels.Count == 0) EnsurePanelsAlive("watchdog");
             }
 
-            // 回看：刚弹过面板却没看见的话，重建一次再弹（最多两次，免得死循环）
+            // 回看：刚弹过面板却没看见的话，重建一次再弹（最多两次，免得死循环）。
+            // 判断依据是「窗口还在不在」，不是「有没有一块可见」（issue #11 四(a)）：
+            // 以前只要没看见可见面板就重建再弹，用户手快、刚弹出来就按 Esc/点别处收起，
+            // 700ms 后会被硬弹回来一次，像是在跟人抢窗口。现在只有「窗口真的没了」才重试。
             if (_showVerifyAt >= 0 && now >= _showVerifyAt)
             {
                 _showVerifyAt = -1;
-                if (_panels.Count > 0 && _panels.Any(x => x.Visible))
+                int alive = 0, deadPanels = 0;
+                foreach (var p in _panels) { if (p.IsValid) alive++; else deadPanels++; }
+                if (_panels.Count > 0 && _panels.Any(x => x.IsValid && x.Visible))
                 {
                     _showRetry = 0;
+                }
+                else if (deadPanels == 0 && alive > 0)
+                {
+                    // 窗口都活着、只是没显示：用户自己收起了，或者面板按自己的规则自动隐藏了。别抢。
+                    _showRetry = 0;
+                    LogSink.Write("[panel] 回看：窗口都在（" + alive + "），只是没显示，不再硬弹");
                 }
                 else if (_showRetry < 2)
                 {
@@ -399,9 +413,17 @@ internal sealed class TrayApp : WinBase
                     LogSink.Write("[panel] startup ball " + EdgeDock.ToKey(panel.Dock));
                     continue;
                 }
-                if (panel.Pinned || panel.Dock != DockEdge.None)
+                if (panel.Dock != DockEdge.None && !panel.Pinned)
                 {
-                    if (!panel.Pinned) panel.SuppressAutoHide = true;
+                    // 贴边、但静息态是展开的（上次是点开状态）：开机照样摆成浮球（PR #12 审查 M4）。
+                    // 以前这里会先弹一块面板，12 秒后被 _releasePending 收掉 —— 用户看到的是
+                    // 「开机冒出一块面板，十几秒后凭空消失，屏上什么都没有」。贴边的归宿就是那颗球。
+                    panel.ShowBall(i);
+                    LogSink.Write("[panel] startup ball(=贴边展开) " + EdgeDock.ToKey(panel.Dock));
+                    continue;
+                }
+                if (panel.Pinned)
+                {
                     ShowPanelOne(panel, false, null, i);
                     continue;
                 }
@@ -623,15 +645,17 @@ internal sealed class TrayApp : WinBase
     private void ToggleEdgeBall()
     {
         var panel = ActivePanel;
-        if (panel.EdgeCollapsed)
-        {
-            panel.ExpandEdge();
-            SetStatus("浮球已展开，拖离边缘就取消贴边");
-        }
-        else
+        // 按「现在屏幕上到底是什么」判断，不按静息态 _collapsed（PR #12 审查 M2）：
+        // 用户点开浮球看着的时候 _collapsed 还是 true，之前就会又调 ExpandEdge，等于什么也没发生。
+        if (panel.ExpandedNow)
         {
             panel.CollapseToEdge();
             SetStatus("已贴边收成浮球，点一下或悬停展开");
+        }
+        else
+        {
+            panel.ExpandEdge();
+            SetStatus("浮球已展开，拖离边缘就取消贴边");
         }
     }
 
@@ -660,55 +684,26 @@ internal sealed class TrayApp : WinBase
         _settings.Save();
     }
 
-    private void TogglePanel()
+    /// <summary>
+    /// 菜单里的「收起面板」：把看得见的面板都收掉。
+    /// 0.6.2 之前这是托盘左键的行为（TogglePanel），左键改成弹菜单之后挪到这里，
+    /// 逻辑原样保留：贴边的缩回浮球、固定的跳过（固定面板本来就不该被收起）、其余隐藏。
+    /// </summary>
+    private void HideAllPanels()
     {
-        // 僵尸态（窗口没了）在这里先修掉：否则下面 anyVisible=false 会走进 ShowPanel，
-        // 而 ShowPanel 面对一堆死窗口一样弹不出东西，用户就觉得「点了没反应」。
-        EnsurePanelsAlive("toggle");
+        // 僵尸态（窗口没了）先修掉：否则下面全是死窗口，什么都不会发生，用户以为「点了没反应」。
+        EnsurePanelsAlive("hide");
 
-        // 多台时「一起弹、一起收」：点一下托盘图标应该是全部出来，而不是只出来一块。
-        // 贴边浮球算「收着」：左键把它展开。已经展开的，没固定就收起；静息态是浮球的缩回浮球，不彻底消失。
-        int balls = 0, full = 0;
+        int pinnedSkipped = 0, tucked = 0, hidden = 0;
         foreach (var panel in _panels)
         {
             if (!panel.Visible) continue;
-            if (panel.ShowingBall) balls++;
-            else full++;
+            if (panel.ShowingBall) continue;                        // 已经是球了，本来就等于收着
+            if (panel.Pinned) { pinnedSkipped++; continue; }        // 固定的不收（跟 HideNow 保持一致）
+            if (panel.Dock != DockEdge.None) { panel.ShowBall(); tucked++; }   // 贴边的一律缩回浮球
+            else { panel.HideNow("menu"); hidden++; }
         }
-        if (balls > 0 && full == 0)
-        {
-            // 点托盘时面板会先失焦缩回浮球，紧接着才收到这次左键。300ms 内不要又展开。
-            if (_panels.Any(x => x.ShowingBall && (DateTime.UtcNow - x.LastAutoHiddenAt).TotalMilliseconds < 300))
-            {
-                LogSink.Write("[panel] toggle 忽略（刚缩回浮球 300ms 内）");
-                return;
-            }
-            foreach (var panel in _panels)
-                if (panel.ShowingBall) panel.OpenDocked();
-            LogSink.Write("[panel] toggle 展开浮球 n=" + balls);
-            return;
-        }
-        if (full > 0)
-        {
-            int pinnedSkipped = 0, tucked = 0, hidden = 0;
-            foreach (var panel in _panels)
-            {
-                if (!panel.Visible || panel.ShowingBall) continue;
-                if (panel.Pinned && !panel.EdgeCollapsed) { pinnedSkipped++; continue; }
-                if (panel.EdgeCollapsed) { panel.ShowBall(); tucked++; }
-                else { panel.HideNow("toggle"); hidden++; }
-            }
-            LogSink.Write("[panel] toggle 收起 full=" + full + " 缩回浮球=" + tucked
-                + " 隐藏=" + hidden + " 固定跳过=" + pinnedSkipped);
-            return;
-        }
-        // 刚因为点到别处而收起（其实就是在点托盘图标）：这次点击不要再弹出来
-        if (_panels.Any(x => (DateTime.UtcNow - x.LastAutoHiddenAt).TotalMilliseconds < 300))
-        {
-            LogSink.Write("[panel] toggle 忽略（刚自动收起 300ms 内）");
-            return;
-        }
-        ShowPanel(true);
+        LogSink.Write("[panel] 菜单收起 缩回浮球=" + tucked + " 隐藏=" + hidden + " 固定跳过=" + pinnedSkipped);
     }
 
     /// <param name="anchorToCursor">true = 出现在鼠标旁边；false = 停在右下角。</param>
@@ -900,8 +895,11 @@ internal sealed class TrayApp : WinBase
 
         var items = new List<MenuEntry>
         {
+            // 托盘左键/右键都弹这个菜单（issue #11 第三节 1），所以面板相关的两个动作放在最上面：
+            // 「显示功率面板」加粗 = 默认项，回车/双击也能到；下面一条是显式收起。
             MenuEntry.BoldItem("显示功率面板", () => ShowPanel(true)),
             MenuEntry.Item("显示控制页（四路开关）", () => ShowPanel(true, PanelWindow.Tab.Control)),
+            MenuEntry.Item("收起面板（贴边的缩回浮球）", HideAllPanels),
         };
         if (many) items.Add(MenuEntry.WithSub("设备（" + _panels.Count + " 台）", DeviceItems()));
         items.AddRange(new[]
@@ -912,7 +910,7 @@ internal sealed class TrayApp : WinBase
             MenuEntry.WithSub("充电模式", modeItems.ToArray()),
             MenuEntry.CheckItem("固定面板到桌面", panel.Pinned, () => panel.TogglePin()),
             MenuEntry.CheckItem("面板始终在最前", panel.AlwaysOnTop, ToggleAlwaysOnTop),
-            MenuEntry.Item(panel.EdgeCollapsed ? "展开贴边浮球" : "贴边收成浮球", ToggleEdgeBall),
+            MenuEntry.Item(panel.ExpandedNow ? "贴边收成浮球" : "展开贴边浮球", ToggleEdgeBall),
             MenuEntry.WithSub("任务栏数字", TaskbarItems()),
             MenuEntry.WithSub("功率曲线时长", ChartItems()),
             MenuEntry.Item(many ? "重置这块面板的位置（收回右下角）" : "重置面板位置（收回右下角）", ResetPanelPosition),
@@ -1058,13 +1056,15 @@ internal sealed class TrayApp : WinBase
         }
         _focus = _panels.Count > 0 ? _panels[0] : null;
 
-        if (_panels.Any(x => x.Pinned || x.EdgeCollapsed))
+        // 重建后按「静息态」摆回来：贴边的一律是球（跟启动时一致，PR #12 审查 M4），fixed 的整块留着。
+        // 以前条件只认 EdgeCollapsed，贴边但静息展开的会被落下 → 自愈之后屏上什么都没有。
+        if (_panels.Any(x => x.Pinned || x.Dock != DockEdge.None))
         {
             for (int i = 0; i < _panels.Count; i++)
             {
                 var p = _panels[i];
-                if (p.EdgeCollapsed) p.ShowBall(i);
-                else if (p.Pinned) ShowPanelOne(p, false, null, i);
+                if (p.Pinned) ShowPanelOne(p, false, null, i);
+                else if (p.Dock != DockEdge.None) p.ShowBall(i);
             }
         }
         RefreshShell();

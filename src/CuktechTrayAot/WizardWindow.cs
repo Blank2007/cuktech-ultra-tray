@@ -284,7 +284,12 @@ internal sealed class WizardWindow : WinBase
         SetStatus(why + "，共 " + _devices.Count + " 台可用", Dim);
 
         string sessionPath = SessionPath();
-        try { _login?.SaveSession(sessionPath); }
+        try
+        {
+            _login?.SaveSession(sessionPath);
+            // 里面是 ssecurity / service_token，写完立刻收紧成「只有当前用户能读」
+            SecretFile.Harden(sessionPath);
+        }
         catch (Exception ex) { LogSink.Write("[wizard] 保存 session 失败: " + ex.Message); }
     }
 
@@ -307,8 +312,14 @@ internal sealed class WizardWindow : WinBase
         DoClose(true);
     }
 
-    private static string SessionPath()
-        => Path.Combine(AppContext.BaseDirectory, "session.json");
+    /// <summary>
+    /// 登录会话（含 ssecurity / service_token）的落点。
+    /// 0.6.2 之前是 exe 同目录的 session.json —— 绿色版一般扔在 D:\KTK 这种人人都能读的地方，
+    /// 同一台机器上别的用户、或者整个文件夹被拷走/发出去，密钥就跟着走了（issue #11 中危）。
+    /// 现在改到 %LOCALAPPDATA%\CuktechTray\session.json，并且写完之后收紧 ACL，见 SecretFile。
+    /// 老版本留在 exe 旁边的那份由 Program 启动时搬过去（SecretFile.MigrateLegacySession）。
+    /// </summary>
+    private static string SessionPath() => SecretFile.SessionPath();
 
     private static Image? Decode(byte[] png)
     {

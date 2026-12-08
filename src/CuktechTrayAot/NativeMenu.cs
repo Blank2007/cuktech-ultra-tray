@@ -65,36 +65,29 @@ internal static class NativeMenu
         }
         _open = 1;
         Actions.Clear();
-        int defaultPos = -1;
-        IntPtr menu = Build(items, ref defaultPos);
+        IntPtr menu = Build(items);
         if (menu == IntPtr.Zero) { _open = 0; return; }
 
+        IntPtr prev = IntPtr.Zero;
         try
         {
-            // 「显示功率面板」是主项，让它像系统默认项那样加粗。
-            if (defaultPos >= 0) Native.SetMenuDefaultItem(menu, (uint)defaultPos, 1);
-            IntPtr prev = Native.GetForegroundWindow();
+            prev = Native.GetForegroundWindow();
             Native.SetForegroundWindow(owner);
             int cmd = Native.TrackPopupMenuEx(menu,
                 Native.TPM_RETURNCMD | Native.TPM_RIGHTBUTTON | Native.TPM_NONOTIFY, sx, sy, owner, IntPtr.Zero);
             // 菜单关闭后补一条空消息，避免「点完之后第一下点击被吞」的老毛病。
             Native.PostMessageW(owner, Native.WM_NULL, IntPtr.Zero, IntPtr.Zero);
             LogSink.Write("[menu] closed cmd=" + cmd);
-            if (cmd <= 0)
+            if (cmd > 0 && Actions.TryGetValue(cmd, out var act) && act is not null)
             {
-                // 只是点开看看又关掉：把前台还给原来那个窗口。
-                // owner 是我们自己的隐藏宿主窗口，让它一直占着前台会连累输入法和 Alt+Tab 顺序。
-                if (prev != IntPtr.Zero && prev != owner && Native.IsWindow(prev)) Native.SetForegroundWindow(prev);
-                return;
-            }
-            if (!Actions.TryGetValue(cmd, out var act) || act is null) return;
-            try
-            {
-                act();
-            }
-            catch (Exception ex)
-            {
-                LogSink.Write("[menu] 菜单动作异常: " + ex);
+                try
+                {
+                    act();
+                }
+                catch (Exception ex)
+                {
+                    LogSink.Write("[menu] 菜单动作异常: " + ex);
+                }
             }
         }
         finally
@@ -102,6 +95,14 @@ internal static class NativeMenu
             _open = 0;
             Native.DestroyMenu(menu);
             Actions.Clear();
+            // 把前台还给菜单弹出前那个窗口（issue #11 三(c)）。
+            // 以前只有「点开又关掉」时才还，选中菜单项之后就不还了 —— owner 是我们自己的隐藏宿主窗口，
+            // 它一直占着前台的话，之后键盘输入全落在它身上（输入法也跟着错乱），
+            // 用户看到的就是「点完菜单，打字没反应」。所以不管选没选，最后都还。
+            if (prev != IntPtr.Zero && prev != owner && Native.IsWindow(prev))
+            {
+                try { Native.SetForegroundWindow(prev); } catch { /* 还不了就算了，别影响退出 */ }
+            }
         }
     }
 
@@ -109,7 +110,23 @@ internal static class NativeMenu
 
     public static void CloseAll() { }     // 同上：没有需要自己关的窗口了
 
-    private static IntPtr Build(MenuEntry[] items, ref int defaultPos)
+    /// <summary>菜单项最长多少字。系统菜单不会自动折行/截断，长的一条能把菜单撑到屏幕外。</summary>
+    private const int MaxLabelChars = 76;
+
+    /// <summary>
+    /// 把菜单项文字整理成能交给 Win32 的样子：
+    /// ① Win32 把 &amp; 当助记符前缀（「&amp;」后面那个字母会被画上下划线并吃掉），
+    ///    设备名、状态行里任意一个 &amp; 都会让文字少一个字符 —— 要写成 &amp;&amp; 才是字面量；
+    /// ② 太长的截断加省略号，否则整条菜单超出屏幕右边被裁掉（issue #11 第三节 2 说的「文字截断」）。
+    /// </summary>
+    private static string Label(string? text)
+    {
+        string s = text ?? string.Empty;
+        if (s.Length > MaxLabelChars) s = s.Substring(0, MaxLabelChars - 1) + "…";
+        return s.Replace("&", "&&");
+    }
+
+    private static IntPtr Build(MenuEntry[] items)
     {
         IntPtr menu = Native.CreatePopupMenu();
         if (menu == IntPtr.Zero) return IntPtr.Zero;
@@ -118,36 +135,48 @@ internal static class NativeMenu
         foreach (var e in items) if (e.Radio) radioGroup = true;
         if (radioGroup) Native.SetRadioCheck(menu, true);
 
+        // 默认项的位置按「本层」算：以前把同一个 ref defaultPos 递归传给子菜单，
+        // 子菜单里那条加粗项的下标会被当成父菜单的下标，父菜单的默认项就指错了（甚至指到分隔线上）。
+        int defaultPos = -1;
+
         for (int i = 0; i < items.Length; i++)
         {
             var e = items[i];
             if (e.IsSeparator)
             {
+                // 开头/结尾的分隔线不画（条件拼菜单时很容易多出来一条，画出来像是个空项）
+                if (i == 0 || i == items.Length - 1) continue;
                 Native.AppendMenuW(menu, Native.MF_SEPARATOR, UIntPtr.Zero, null);
                 continue;
             }
 
             if (e.HasSub)
             {
-                var sub = Build(e.Sub!, ref defaultPos);
+                var sub = Build(e.Sub!);
                 if (sub == IntPtr.Zero) continue;
                 uint flags = Native.MF_POPUP | (e.Enabled ? 0u : Native.MF_GRAYED);
-                Native.AppendMenuW(menu, flags, new UIntPtr((ulong)sub.ToInt64()), e.Text);
+                Native.AppendMenuW(menu, flags, new UIntPtr((ulong)sub.ToInt64()), Label(e.Text));
                 continue;
             }
 
             uint itemFlags = Native.MF_STRING;
             if (e.Checked) itemFlags |= Native.MF_CHECKED;
             if (!e.Enabled) itemFlags |= Native.MF_GRAYED;
+            // 加粗用 MF_DEFAULT 直接打在项上：SetMenuDefaultItem 对弹出来的右键菜单不一定生效，
+            // 「显示功率面板」本来该像系统默认项那样加粗，之前实测没加粗就是这里的原因。
+            if (e.Bold)
+            {
+                itemFlags |= Native.MF_DEFAULT;
+                if (defaultPos < 0) defaultPos = i;
+            }
 
             int id = _nextId++;
             Actions[id] = e.Click;
-            string text = e.Dot ? "● " + e.Text : e.Text;
+            string text = Label(e.Dot ? "● " + e.Text : e.Text);
             Native.AppendMenuW(menu, itemFlags, (UIntPtr)(uint)id, text);
-
-            if (e.Bold && defaultPos < 0) defaultPos = i;
         }
 
+        if (defaultPos >= 0) Native.SetMenuDefaultItem(menu, (uint)defaultPos, 1);
         return menu;
     }
 }

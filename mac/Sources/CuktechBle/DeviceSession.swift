@@ -176,6 +176,9 @@ public actor DeviceSession {
         try await session.authenticate()
         let ms = Int(Date().timeIntervalSince(started) * 1000)
         log("[ok] 认证完成 \(ms)ms 固件=\(firmware ?? "?")")
+        // 认证过了才认这台设备：认证失败（token 不对、接管错设备…）时绝不把它的
+        // identifier 写进 config.json —— 见 CBMibleLink.confirmPeripheralIdentity() 的注释。
+        l.confirmPeripheralIdentity()
 
         var snap = snapshot
         snap.connected = true

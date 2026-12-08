@@ -66,9 +66,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// 同一个 app 被再点一次时 macOS 只发这个事件，不会开第二个进程。
     /// 不实现它，用户「再点一下 app」就完全没有反应（面板也不会被摆出来）。
+    ///
+    /// 返回值 = 「AppKit 还要不要接着做默认的 reopen 动作」。`handleReopen()` 返回
+    /// `false`（自己处理完了，例如把设置窗顶到前面），这里就原样交出去，免得 AppKit
+    /// 再画一遍默认窗口、跟功率面板叠在一起 —— 那是 issue #10 审查里的一条。
+    /// controller 还没建好时退回 `true`，让系统按默认逻辑处理。
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        controller?.handleReopen()
-        return true
+        guard let controller = controller else { return true }
+        return controller.handleReopen()
     }
 
     func applicationWillTerminate(_ notification: Notification) {

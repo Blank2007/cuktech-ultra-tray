@@ -354,6 +354,18 @@ final class TimerController: NSObject, NSWindowDelegate {
         fitWindow()
     }
 
+    // MARK: - 再次点 Dock / 访达图标
+
+    /// 这个窗口现在是不是摆在用户眼前（`TrayController.handleReopen` 用它决定要不要抢戏）。
+    var isWindowVisible: Bool { window?.isVisible ?? false }
+
+    /// 把窗口顶到前面：只前置，不重置表单（`show()` 会改 model 里的端口 / 模式）。
+    func bringToFront() {
+        guard let win = window else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        win.makeKeyAndOrderFront(nil)
+    }
+
     private func close() {
         window?.orderOut(nil)
     }

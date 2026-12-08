@@ -63,6 +63,8 @@ final class TrayController: NSObject {
         // 玻璃质感同理：面板还没造出来时只记住开关，等 makePopover 时按当前值装配。
         panel.setGlassEnabled(settings.glassPanel)
         SettingsController.shared.onLog = { [weak self] line in self?.log.write(line) }
+        // 「检查更新」里跳过不合法资产 / 预发布时写一行日志，用户排查「为什么说没更新」时有据可查。
+        UpdateChecker.logHandler = { [weak self] line in self?.log.write(line) }
         wireTimers()
         applyStatusItemLength()
         updateTitle(force: true)
@@ -376,15 +378,32 @@ final class TrayController: NSObject {
     /// 用户又从访达 / 启动台 / Dock 点了这个 app。macOS 不会为同一个 app 起第二个进程，
     /// 只会发一个 reopen 事件（见 main.swift 的 applicationShouldHandleReopen）。0.2.0 之前没接它，
     /// 表现就是「再点一次 app 什么也不发生」——跟 Windows 版「双击 exe 拉不起来」是同一类毛病。
-    func handleReopen() {
-        log.write("[tray] 用户又点了一次 app，把面板摆出来")
-        // 向导或设置窗在场就别再叠一个浮窗上去，直接把那个拉到前面。
+    /// - Returns: 交回给 `applicationShouldHandleReopen` 的返回值。这里一律 `false` ——
+    ///   reopen 由我们自己处理完了，别让 AppKit 再走一遍默认逻辑。
+    @discardableResult
+    func handleReopen() -> Bool {
+        // 向导 / 设置窗 / 定时窗 / 关于窗在场时只把那个窗顶到前面，不再叠功率面板 ——
+        // 以前只判了向导，设置窗开着时再点 Dock 会看到两个浮窗叠在一起（issue #10 审查）。
         if WizardController.shared.isShowing {
             WizardController.show(settings: settings)
-            return
+            return false
         }
+        if SettingsController.shared.isWindowVisible {
+            SettingsController.shared.bringToFront()
+            return false
+        }
+        if TimerController.shared.isWindowVisible {
+            TimerController.shared.bringToFront()
+            return false
+        }
+        if AboutController.shared.isWindowVisible {
+            AboutController.shared.bringToFront()
+            return false
+        }
+        log.write("[tray] 用户又点了一次 app，把面板摆出来")
         panel.show(relativeTo: statusItem.button)
         NSApp.activate(ignoringOtherApps: true)
+        return false
     }
 
     /// 菜单栏右键进来的设置面板。先把功率面板收起来，免得两个浮窗叠在一起。
@@ -602,14 +621,63 @@ final class TrayController: NSObject {
         WizardController.show(settings: settings) { [weak self] newSettings in
             guard let self else { return }
             self.log.write("[tray] 向导写完配置，重建会话")
-            if let old = self.session {
-                Task { await old.stop() }
-            }
+            let old = self.session
+            // 先把会话引用摘掉，ticker 就不会再读到旧快照了。
             self.session = nil
-            self.settings = newSettings
-            self.bootSession()
-            self.updateTitle()
+            // 旧会话必须先停干净再起新会话：两套 CBCentralManager 同时抢同一台充电器时，
+            // 新连接会被旧连接的残留顶掉（issue #10 审查）。以前这里是裸的
+            // Task { await old.stop() } 紧接着就 bootSession，等于没等。
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let old { await self.stopSession(old, timeout: 5) }
+                self.adoptPairedSettings(newSettings)
+            }
         }
+    }
+
+    /// 停掉一条旧会话，最多等 `timeout` 秒。超时只写日志：不为一条卡住的 BLE 写命令
+    /// 把用户堵在向导里 —— 新建会话时 `dropStaleConnection` 还会再拆一次残留连接。
+    private func stopSession(_ old: DeviceSession, timeout: TimeInterval) async {
+        let flag = StopFlag()
+        let worker = Task { await old.stop(); flag.markDone() }
+        let deadline = Date().addingTimeInterval(timeout)
+        while !flag.isDone && Date() < deadline {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        if flag.isDone {
+            log.write("[tray] 旧会话已停止")
+        } else {
+            log.write("[tray] 旧会话 \(Int(timeout)) 秒内没停干净，先建新会话（残留连接由下次连接的清理步骤拆掉）")
+            worker.cancel()
+        }
+    }
+
+    /// 向导换了设备之后：配置、定时规则、定时服务绑的 MAC 一起换到新设备上。
+    /// 以前只换 `settings`，`timers.deviceMac` 还是启动时那个旧 MAC，
+    /// 于是重新配对之后定时规则一条都不会再响（issue #10 审查）。
+    private func adoptPairedSettings(_ newSettings: AppSettings) {
+        let oldMac = settings.mac
+        settings = newSettings
+        // 换了充电器就把旧设备的 identifier 丢掉：留着它只会让每次重连都先去
+        // 「系统里已连接的设备」里找一台根本不在的设备（issue #10 审查第 1 项）。
+        if oldMac.caseInsensitiveCompare(newSettings.mac) != .orderedSame && settings.peripheralId != nil {
+            settings.peripheralId = nil
+            do {
+                try settings.save()
+                log.write("[tray] 换了充电器，清掉旧的蓝牙 identifier")
+            } catch {
+                log.write("[tray] 清空旧 identifier 后保存失败：\(error)")
+            }
+        }
+        // 单设备前提：本程序只认一台充电器，「换了一台」和「同一台重新配对」在配置上
+        // 分不出来，所以规则一律迁到当前 MAC（deviceMac 为空的规则本来就不绑设备，不算迁移）。
+        let migrated = timers.rebind(to: settings.mac)
+        if migrated > 0 {
+            let oldShown = oldMac.isEmpty ? "(未设置)" : oldMac
+            log.write("[timer] 重新配对（\(oldShown) → \(settings.mac)），\(migrated) 条定时规则已迁到新设备")
+        }
+        bootSession()
+        updateTitle()
     }
 
     @objc private func openLog() {
@@ -884,6 +952,23 @@ final class TrayController: NSObject {
             }
             self.panel.model.busy = false
         }
+    }
+}
+
+/// 一条会话「停完了没有」的小旗子：`stopSession` 轮询它，最多等 5 秒。
+/// 用旗子而不是直接 `await old.stop()` 是为了能在超时后照样往下走 ——
+/// 卡住的 BLE 写命令不该把用户堵在向导里。
+private final class StopFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+
+    func markDone() {
+        lock.lock(); done = true; lock.unlock()
+    }
+
+    var isDone: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return done
     }
 }
 

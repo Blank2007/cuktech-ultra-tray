@@ -172,7 +172,12 @@ internal abstract class WinBase : IDisposable
             {
                 float old = Scale;
                 Scale = ReadScale();
-                OnDpiChanged(Scale, new Native.RECT());
+                // lParam 是系统建议的新窗口矩形（屏幕物理像素）。以前这里直接给个空 RECT，
+                // 谁也没法用（PR #12 审查 M6）—— 没贴边的窗口跨屏/改缩放之后位置只能凭感觉。
+                var suggested = new Native.RECT();
+                if (lParam != IntPtr.Zero)
+                    suggested = System.Runtime.InteropServices.Marshal.PtrToStructure<Native.RECT>(lParam);
+                OnDpiChanged(Scale, suggested);
                 if (Math.Abs(old - Scale) > 0.001f) DropBuffer();
                 Native.InvalidateRect(Hwnd, IntPtr.Zero, false);
                 return IntPtr.Zero;

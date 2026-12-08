@@ -63,8 +63,11 @@ public final class BleScanner: NSObject, @unchecked Sendable {
         updateHandler = onUpdate
         lock.unlock()
 
-        central.scanForPeripherals(withServices: [Self.serviceUUID],
-                                   options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
+        // CBCentralManager 是在 queue 上创建的，扫描也必须从这条队列发起。
+        queue.async { [weak self] in
+            self?.central.scanForPeripherals(withServices: [Self.serviceUUID],
+                                            options: [CBCentralManagerScanOptionAllowDuplicatesKey: true])
+        }
 
         return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<[BleFoundDevice], Error>) in
             lock.lock()
@@ -73,7 +76,7 @@ public final class BleScanner: NSObject, @unchecked Sendable {
             let snapshot = sortedDevices()
             lock.unlock()
             if alreadyDone {
-                central.stopScan()
+                queue.async { [weak self] in self?.central.stopScan() }
                 cont.resume(returning: snapshot)
                 return
             }
@@ -128,7 +131,8 @@ public final class BleScanner: NSObject, @unchecked Sendable {
         updateHandler = nil
         let snapshot = sortedDevices()
         lock.unlock()
-        central.stopScan()
+        // finish() 可能从任意线程进来（用户在向导里点「重扫」），停扫描同样要回 queue。
+        queue.async { [weak self] in self?.central.stopScan() }
         cont?.resume(returning: snapshot)
     }
 }

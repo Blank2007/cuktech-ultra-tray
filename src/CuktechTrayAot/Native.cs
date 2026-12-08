@@ -579,6 +579,9 @@ internal static class Native
     internal const uint MF_DISABLED = 0x00000002;
     internal const uint MF_GRAYED = 0x00000001;
 
+    /// <summary>默认项：菜单里那一条加粗显示，回车直接执行。</summary>
+    internal const uint MF_DEFAULT = 0x00001000;
+
     internal const uint TPM_RIGHTBUTTON = 0x0002;
     internal const uint TPM_NONOTIFY = 0x0080;
     internal const uint TPM_RETURNCMD = 0x0100;

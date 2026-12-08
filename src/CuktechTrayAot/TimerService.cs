@@ -16,25 +16,36 @@ internal interface ITimerSink
     Task<(bool Ok, string Error)> ApplyAsync(DeviceProfile profile, TimerRule rule);
 }
 
-/// <summary>真机执行端：找到这台设备的连接，按规则写端口开关掩码（PIID 16）。</summary>
+/// <summary>真机执行端：找到这台设备的连接，按规则关掉端口（PIID 16）。</summary>
 internal sealed class HubTimerSink : ITimerSink
 {
-    private readonly DeviceHub _hub;
+    private readonly Func<string, IDeviceView?> _lookup;
 
-    public HubTimerSink(DeviceHub hub) => _hub = hub;
+    public HubTimerSink(DeviceHub hub) : this(hub.ViewOf) { }
 
-    public bool CanRun(string deviceId) => _hub.ViewOf(deviceId) is { IsReady: true };
+    /// <summary>给自测用：不经过 <see cref="DeviceHub"/>，直接塞一个假的视图进来。</summary>
+    internal HubTimerSink(Func<string, IDeviceView?> lookup) => _lookup = lookup;
+
+    public bool CanRun(string deviceId) => _lookup(deviceId) is { IsReady: true };
 
     public async Task<(bool Ok, string Error)> ApplyAsync(DeviceProfile profile, TimerRule rule)
     {
-        var view = _hub.ViewOf(profile.Id);
+        var view = _lookup(profile.Id);
         if (view is null) return (false, "这台现在没连着");
         if (!view.IsReady) return (false, "还没连上充电器");
 
-        int mask = view.PortSwitch;
-        int target = rule.Port is < 0 or > 3 ? 0 : mask & ~(1 << rule.Port);
-        var r = await view.SetPortSwitchAsync(target).ConfigureAwait(false);
-        return (r.Ok, r.Error ?? "");
+        // issue #11 高危：这里原来是「拿缓存里的 PortSwitch（默认 0x0F）自己算 mask & ~bit，再整块写回」。
+        // 那份缓存是 DeviceClient 认证后 GET 一次得来的，GET 失败就被吞掉、停在默认的 0x0F，
+        // 于是「只关 C1」会把用户早就关掉的 C2/C3/A 一起打开 —— 定时关闭变成定时全开。
+        // 现在两条路都不再依赖缓存：关单个口走 SetPortEnabledAsync（先读设备当前值 → 改这一位 → 写回 → 回读校验），
+        // 关全部口直接写 0x00（全关不需要知道当前状态，怎么写都是全关）。
+        if (rule.Port is < 0 or > 3)
+        {
+            var all = await view.SetPortSwitchAsync(0).ConfigureAwait(false);
+            return (all.Ok, all.Error ?? "");
+        }
+        var one = await view.SetPortEnabledAsync(rule.Port, false).ConfigureAwait(false);
+        return (one.Ok, one.Error ?? "");
     }
 }
 
@@ -52,10 +63,25 @@ internal sealed class TimerService
     private static readonly TimeSpan PendingLimit = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan LateLimit = TimeSpan.FromHours(2);
 
+    // 下面三个是 internal 而不是 private：自测要把等待时间调小，否则跑一遍要等 9 秒。
+    /// <summary>一次「到点执行」最多试几次（0.6.3）。写失败以前一次就放弃，用户以为关了其实没关。</summary>
+    internal static int Attempts = 3;
+
+    /// <summary>两次尝试之间歇多久（蓝牙命令本身有 4 次回读校验，太密会自己打自己）。</summary>
+    internal static TimeSpan RetryDelay = TimeSpan.FromSeconds(3);
+
+    /// <summary>一次性规则整轮失败后，隔多久再补一次（2 小时宽限窗内都算数）。</summary>
+    internal static TimeSpan RetryBackoff = TimeSpan.FromSeconds(30);
+
     private readonly Settings _settings;
     private readonly ITimerSink _sink;
     private readonly Action<string, string> _balloon;
+
+    // 下面三张表都由 _gate 保护：Tick 在 UI 线程上跑，而「真去关」在后台线程上跑。
+    private readonly object _gate = new();
     private readonly Dictionary<TimerRule, DateTime> _pending = new();   // 到点但还没连上
+    private readonly HashSet<TimerRule> _running = new();                // 正在写（别让下一 tick 又开一轮）
+    private readonly Dictionary<TimerRule, DateTime> _retryAt = new();    // 整轮失败后，下次可以再试的时刻
 
     /// <summary>最近一次「真去关」的后台任务（自测里要等它跑完才好断言）。</summary>
     private Task _lastRun = Task.CompletedTask;
@@ -73,7 +99,7 @@ internal sealed class TimerService
     /// <summary>正在等连接的那几条（界面/日志用）。</summary>
     public int PendingCount
     {
-        get { lock (_pending) return _pending.Count; }
+        get { lock (_gate) return _pending.Count; }
     }
 
     /// <summary>每秒调一次。</summary>
@@ -92,6 +118,14 @@ internal sealed class TimerService
 
     private void Consider(DeviceProfile profile, TimerRule rule, DateTime now)
     {
+        // 上一轮还在写（蓝牙一次要几秒）：等它出结果，别再开一轮。
+        // 整轮失败过的，按 RetryBackoff 歇一会儿再补 —— 不这样的话写失败会变成每秒一次的刷屏重试。
+        lock (_gate)
+        {
+            if (_running.Contains(rule)) return;
+            if (_retryAt.TryGetValue(rule, out var next) && now < next) return;
+        }
+
         // 每天重复的那条：今天已经执行过就不再执行（否则 5 分钟宽限窗里会连着响好几次）
         if (rule.Repeats && rule.LastFireUnix > 0)
         {
@@ -112,7 +146,7 @@ internal sealed class TimerService
         if (!_sink.CanRun(profile.Id))
         {
             DateTime since;
-            lock (_pending)
+            lock (_gate)
             {
                 if (!_pending.TryGetValue(rule, out since)) { _pending[rule] = now; since = now; }
             }
@@ -128,39 +162,91 @@ internal sealed class TimerService
         Fire(profile, rule, now);
     }
 
+    /// <summary>
+    /// 到点执行。issue #11 高危之二：这里以前是「先把 LastFireUnix 记上、一次性规则当场删掉、Save 落盘」，
+    /// 然后才去写设备。写失败了什么都不回滚 —— 规则已经没了、时间戳已经记了，
+    /// 用户以为到了一个点就会关，其实那次什么都没关，而且再也不会关。
+    /// 现在改成 3 次尝试（每次间隔 3 秒）都成功之后才记账；失败按重复/一次性分开处理（见下）。
+    /// </summary>
     private void Fire(DeviceProfile profile, TimerRule rule, DateTime now)
     {
-        lock (_pending) _pending.Remove(rule);
-
-        rule.LastFireUnix = new DateTimeOffset(now).ToUnixTimeSeconds();
-        if (!rule.Repeats) profile.Timers.Remove(rule);
-        _settings.Save();
+        lock (_gate) { _pending.Remove(rule); _running.Add(rule); }
 
         string what = rule.WhatLabel;
         LogSink.Write("[timer] fire device=" + profile.DisplayName + " action=" + what + " when=" + rule.WhenLabel);
+
         _lastRun = Task.Run(async () =>
         {
-            try
+            string err = "";
+            for (int attempt = 1; attempt <= Attempts; attempt++)
             {
-                var (ok, err) = await _sink.ApplyAsync(profile, rule).ConfigureAwait(false);
-                LogSink.Write("[timer] run device=" + profile.DisplayName + " action=" + what
-                    + " ok=" + ok + (ok ? "" : " err=" + err));
-                if (ok)
-                    _balloon("定时关闭已执行", profile.DisplayName + " 已经" + what + "（" + rule.WhenLabel + "）。");
-                else
-                    _balloon("定时关闭没成功", profile.DisplayName + " " + what + " 失败：" + err);
+                bool ok;
+                try
+                {
+                    (ok, err) = await _sink.ApplyAsync(profile, rule).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    ok = false;
+                    err = ex.GetType().Name + ": " + ex.Message;
+                }
+
+                if (ok) { MarkDone(profile, rule, now, what); return; }
+
+                LogSink.Write("[timer] run 第 " + attempt + "/" + Attempts + " 次没成功 device="
+                    + profile.DisplayName + " action=" + what + " err=" + err);
+                if (attempt < Attempts)
+                {
+                    try { await Task.Delay(RetryDelay).ConfigureAwait(false); } catch { }
+                }
             }
-            catch (Exception ex)
-            {
-                LogSink.Write("[timer] run 异常: " + ex);
-                _balloon("定时关闭没成功", profile.DisplayName + " 出错：" + ex.Message);
-            }
+
+            MarkFailed(profile, rule, now, what, err);
         });
+    }
+
+    /// <summary>真关掉了：这时候才记「已执行 / 删规则 / 落盘」，顺序反过来就是 issue #11 那个坑。</summary>
+    private void MarkDone(DeviceProfile profile, TimerRule rule, DateTime now, string what)
+    {
+        rule.LastFireUnix = new DateTimeOffset(now).ToUnixTimeSeconds();
+        if (!rule.Repeats) profile.Timers.Remove(rule);
+        _settings.Save();
+        lock (_gate) { _running.Remove(rule); _retryAt.Remove(rule); }
+        LogSink.Write("[timer] run device=" + profile.DisplayName + " action=" + what + " ok=True");
+        _balloon("定时关闭已执行", profile.DisplayName + " 已经" + what + "（" + rule.WhenLabel + "）。");
+    }
+
+    /// <summary>
+    /// 整轮都失败了。两条不同的处理：
+    /// · 每天重复的：记上今天执行过（不然 5 分钟宽限窗里会连着响），弹一次气泡说没关成；
+    /// · 一次性的：规则留在原地，30 秒后再补一次（设备可能刚好被别的连接占着）。
+    ///   补到什么时候算完？规则自己有过期时间 —— 超过 2 小时 Consider 就会 Drop 它并弹气泡，不会无限重试。
+    /// </summary>
+    private void MarkFailed(DeviceProfile profile, TimerRule rule, DateTime now, string what, string err)
+    {
+        lock (_gate)
+        {
+            _running.Remove(rule);
+            _retryAt[rule] = now + RetryBackoff;
+        }
+
+        if (rule.Repeats)
+        {
+            rule.LastFireUnix = new DateTimeOffset(now).ToUnixTimeSeconds();
+            _settings.Save();
+            LogSink.Write("[timer] run device=" + profile.DisplayName + " action=" + what + " ok=False（今天不再试）err=" + err);
+            _balloon("定时关闭没成功", profile.DisplayName + " " + what + " 失败：" + err + "。今天不会再试了。");
+            return;
+        }
+
+        LogSink.Write("[timer] run device=" + profile.DisplayName + " action=" + what + " ok=False（"
+            + (int)RetryBackoff.TotalSeconds + " 秒后再补一次）err=" + err);
+        _balloon("定时关闭没成功", profile.DisplayName + " " + what + " 失败：" + err + "。稍后自动再试。");
     }
 
     private void Drop(DeviceProfile profile, TimerRule rule)
     {
-        lock (_pending) _pending.Remove(rule);
+        lock (_gate) { _pending.Remove(rule); _running.Remove(rule); _retryAt.Remove(rule); }
         if (profile.Timers.Remove(rule)) _settings.Save();
     }
 
@@ -262,7 +348,81 @@ internal sealed class TimerService
             svc2.Tick(now.AddMinutes(6));
             Check(p2.Timers.Count == 0, "调度: 等不到就作废");
 
-            LogSink.Write("[timer-selftest] " + (bad == 0 ? "ok 时间算子/挂起/补执行/作废 全过" : "failed " + bad));
+            // 6) 写失败要重试，而且「成功了才记账」（issue #11 高危之二）
+            var oldAttempts = Attempts;
+            var oldDelay = RetryDelay;
+            var oldBackoff = RetryBackoff;
+            Attempts = 3;
+            RetryDelay = TimeSpan.FromMilliseconds(20);
+            RetryBackoff = TimeSpan.Zero;
+            try
+            {
+                var p3 = new DeviceProfile { Mac = "AA:BB:CC:DD:EE:02", TokenHex = "00112233445566778899aabb" };
+                var r3 = new TimerRule { Kind = "after", Minutes = 1, CreatedUnix = new DateTimeOffset(now).ToUnixTimeSeconds() };
+                p3.Timers.Add(r3);
+                // 每段自测用自己的一份 settings：Tick 会遍历所有设备，共用会把上一段留下的规则也算进来。
+                var st3 = new Settings();
+                st3.Devices.Add(p3);
+                var sink3 = new FakeSink { Ready = true, FailTimes = 1 };   // 第一次失败、第二次成功
+                var svc3 = new TimerService(st3, sink3, (_, _) => { });
+                svc3.Tick(now.AddMinutes(1));
+                svc3.WaitIdle().GetAwaiter().GetResult();
+                Check(sink3.Applied == 2, "重试: 第一次失败后应当再试一次（实际 " + sink3.Applied + " 次）");
+                Check(p3.Timers.Count == 0, "重试: 成功后一次性规则才删");
+                Check(r3.LastFireUnix == new DateTimeOffset(now.AddMinutes(1)).ToUnixTimeSeconds(), "重试: 成功后记下执行时刻");
+
+                // 7) 三次都失败：一次性规则不许当场删掉（否则用户以为关了、其实永远没人再关）
+                var p4 = new DeviceProfile { Mac = "AA:BB:CC:DD:EE:03", TokenHex = "00112233445566778899aabb" };
+                var r4 = new TimerRule { Kind = "after", Minutes = 1, CreatedUnix = new DateTimeOffset(now).ToUnixTimeSeconds() };
+                p4.Timers.Add(r4);
+                var st4 = new Settings();
+                st4.Devices.Add(p4);
+                var sink4 = new FakeSink { Ready = true, FailTimes = 99 };
+                var svc4 = new TimerService(st4, sink4, (_, _) => { });
+                svc4.Tick(now.AddMinutes(1));
+                svc4.WaitIdle().GetAwaiter().GetResult();
+                Check(sink4.Applied == 3, "失败: 应当试满 3 次（实际 " + sink4.Applied + " 次）");
+                Check(p4.Timers.Count == 1, "失败: 一次性规则要留在原地等补执行");
+                Check(r4.LastFireUnix == 0, "失败: 不许把没关成的记成已执行");
+
+                // 8) 每天重复的失败：当天不再试，但要记上「今天已经轮过了」
+                var p5 = new DeviceProfile { Mac = "AA:BB:CC:DD:EE:04", TokenHex = "00112233445566778899aabb" };
+                var r5 = new TimerRule { Kind = "clock", AtLocal = "20:59", Daily = true };
+                p5.Timers.Add(r5);
+                var st5 = new Settings();
+                st5.Devices.Add(p5);
+                var sink5 = new FakeSink { Ready = true, FailTimes = 99 };
+                var svc5 = new TimerService(st5, sink5, (_, _) => { });
+                svc5.Tick(now);                                            // 20:59 已过 1 分钟，落在宽限窗里
+                svc5.WaitIdle().GetAwaiter().GetResult();
+                int after1 = sink5.Applied;
+                svc5.Tick(now.AddSeconds(61));                             // 一分钟后再来一次 tick：不该再写
+                svc5.WaitIdle().GetAwaiter().GetResult();
+                Check(after1 > 0, "重复: 到点应当尝试写");
+                Check(sink5.Applied == after1, "重复: 失败后当天不再重复写（" + after1 + " -> " + sink5.Applied + "）");
+
+                // 9) HubTimerSink 现在的写法：单口只走「读-改-写」的单口接口，关全部口才整块写 0x00
+                var view = new FakeView { Ready = true, PortSwitch = 0x01 };  // 只有 C1 开着，C2/C3/A 是用户关掉的
+                var sink9 = new HubTimerSink(_ => view);
+                var p9 = new DeviceProfile { Mac = "AA:BB:CC:DD:EE:05", TokenHex = "00112233445566778899aabb" };
+                var one = new TimerRule { Kind = "after", Minutes = 1, Port = 0 };
+                var ok1 = sink9.ApplyAsync(p9, one).GetAwaiter().GetResult();
+                Check(ok1.Ok, "单口: 应当成功");
+                Check(view.EnabledCalls == 1 && view.EnabledPort == 0 && !view.EnabledValue, "单口: 走 SetPortEnabledAsync(C1, false)");
+                Check(view.MaskCalls == 0, "单口: 不许再用整块掩码写回（那会把用户关掉的其它口打开）");
+                var all = new TimerRule { Kind = "after", Minutes = 1, Port = -1 };
+                var ok2 = sink9.ApplyAsync(p9, all).GetAwaiter().GetResult();
+                Check(ok2.Ok, "全部口: 应当成功");
+                Check(view.MaskCalls == 1 && view.Mask == 0, "全部口: 直接写 0x00");
+            }
+            finally
+            {
+                Attempts = oldAttempts;
+                RetryDelay = oldDelay;
+                RetryBackoff = oldBackoff;
+            }
+
+            LogSink.Write("[timer-selftest] " + (bad == 0 ? "ok 时间算子/挂起/补执行/作废/重试/单口 全过" : "failed " + bad));
             return bad == 0 ? 0 : 1;
         }
 
@@ -272,14 +432,71 @@ internal sealed class TimerService
             public int Applied;
             public int LastPort = int.MinValue;
 
+            /// <summary>前 N 次执行故意失败（0 = 一直成功，99 = 一直失败）。</summary>
+            public int FailTimes;
+
             public bool CanRun(string deviceId) => Ready;
 
             public Task<(bool Ok, string Error)> ApplyAsync(DeviceProfile profile, TimerRule rule)
             {
                 Applied++;
                 LastPort = rule.Port;
+                if (Applied <= FailTimes) return Task.FromResult((false, "假失败（自测）"));
                 return Task.FromResult((true, ""));
             }
+        }
+
+        /// <summary>假的设备视图：只记「调了哪个接口、参数是什么」，用来验证 HubTimerSink 的写法。</summary>
+        private sealed class FakeView : IDeviceView
+        {
+            public bool Ready = true;
+            public int PortSwitch;
+            public int EnabledCalls, EnabledPort, MaskCalls, Mask;
+
+            public event Action<Snapshot>? Updated { add { } remove { } }
+            public Snapshot Last => new();
+            int IDeviceView.PortSwitch => PortSwitch;
+            public int SceneMode => -1;
+            public bool IsReady => Ready;
+            public DeviceSettingsState DeviceSettings => new();
+            public event Action<DeviceSettingsState>? SettingsUpdated { add { } remove { } }
+            public bool Capturing => false;
+            public int CapturePort => -1;
+            public CaptureAccumulator? CaptureStats => null;
+            public CaptureResult? LastCapture => null;
+            public event Action<CaptureAccumulator>? CaptureUpdated { add { } remove { } }
+            public event Action<CaptureResult>? CaptureFinished { add { } remove { } }
+
+            public Task<DeviceClient.ControlResult> SetPortEnabledAsync(int portIndex, bool enabled, CancellationToken ct = default)
+            {
+                EnabledCalls++;
+                EnabledPort = portIndex;
+                EnabledValue = enabled;
+                return Task.FromResult(DeviceClient.ControlResult.Success());
+            }
+
+            public Task<DeviceClient.ControlResult> SetPortSwitchAsync(int mask, CancellationToken ct = default)
+            {
+                MaskCalls++;
+                Mask = mask;
+                return Task.FromResult(DeviceClient.ControlResult.Success());
+            }
+
+            public Task<DeviceClient.ControlResult> SetSceneModeAsync(int mode, CancellationToken ct = default) => Task.FromResult(DeviceClient.ControlResult.Success());
+            public Task<DeviceClient.ControlResult> RefreshSceneModeAsync(CancellationToken ct = default) => Task.FromResult(DeviceClient.ControlResult.Success());
+            public Task<DeviceClient.ControlResult> RefreshAsync(CancellationToken ct = default) => Task.FromResult(DeviceClient.ControlResult.Success());
+            public Task<DeviceSettingsState> ReadDeviceSettingsAsync(CancellationToken ct = default) => Task.FromResult(new DeviceSettingsState());
+            public Task<DeviceClient.ControlResult> SetScreenTimeoutAsync(int value, CancellationToken ct = default) => Task.FromResult(DeviceClient.ControlResult.Success());
+            public Task<DeviceClient.ControlResult> SetIdleScreenOffAsync(bool on, CancellationToken ct = default) => Task.FromResult(DeviceClient.ControlResult.Success());
+            public Task<DeviceClient.ControlResult> SetScreenLockAsync(bool on, CancellationToken ct = default) => Task.FromResult(DeviceClient.ControlResult.Success());
+            public Task<DeviceClient.ControlResult> SetUsbLowCurrentAsync(bool on, CancellationToken ct = default) => Task.FromResult(DeviceClient.ControlResult.Success());
+            public Task<DeviceClient.ControlResult> SetLanguageAsync(int value, CancellationToken ct = default) => Task.FromResult(DeviceClient.ControlResult.Success());
+            public Task<DeviceClient.ControlResult> SetProtocolAsync(int portIndex, ProtocolCap cap, bool on, CancellationToken ct = default) => Task.FromResult(DeviceClient.ControlResult.Success());
+            public Task<DeviceClient.ControlResult> SetCountdownAsync(int portIndex, int minutes, CancellationToken ct = default) => Task.FromResult(DeviceClient.ControlResult.Success());
+            public DeviceClient.ControlResult StartCapture(int portIndex) => DeviceClient.ControlResult.Success();
+            public void StopCapture() { }
+
+            public bool EnabledValue;
         }
     }
 }

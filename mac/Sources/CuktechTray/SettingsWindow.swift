@@ -452,6 +452,19 @@ final class SettingsController: NSObject, NSWindowDelegate {
         model.reload()
     }
 
+    // MARK: - 再次点 Dock / 访达图标
+
+    /// 这个窗口现在是不是摆在用户眼前（`TrayController.handleReopen` 用它决定要不要抢戏）。
+    var isWindowVisible: Bool { window?.isVisible ?? false }
+
+    /// 把窗口顶到前面：再次点 Dock 图标时用。只前置、不重建内容 ——
+    /// `show()` 会重置表单 / 重新读设备，那不是「再点一下图标」该有的副作用。
+    func bringToFront() {
+        guard let win = window else { return }
+        NSApp.activate(ignoringOtherApps: true)
+        win.makeKeyAndOrderFront(nil)
+    }
+
     private func makeWindow() -> NSWindow {
         let host = FirstMouseHostingView(rootView: SettingsView(model: model))
         hosting = host
