@@ -9,7 +9,7 @@ import XCTest
 final class TimerRuleRebindTests: XCTestCase {
 
     private let oldMac = "02:11:22:33:44:55"
-    private let newMac = "02:11:22:33:44:88"
+    private let newMac = "02:11:22:33:44:8A"
 
     private func rule(_ mac: String, hour: Int = 22, minute: Int = 30, port: Int? = 1) -> TimerRule {
         TimerRule(deviceMac: mac, port: port, kind: .daily, hour: hour, minute: minute)
@@ -36,9 +36,9 @@ final class TimerRuleRebindTests: XCTestCase {
 
     /// 已经指向新 MAC 的规则不重复计数（大小写不同也算同一台）。
     func testSameMacIsNotMigrated() {
-        let result = TimerRule.rebind([rule("3c:cd:73:31:8b:30")], to: newMac)
+        let result = TimerRule.rebind([rule("02:11:22:33:44:8a")], to: newMac)
         XCTAssertEqual(result.migrated, 0)
-        XCTAssertEqual(result.rules[0].deviceMac, "3c:cd:73:31:8b:30")
+        XCTAssertEqual(result.rules[0].deviceMac, "02:11:22:33:44:8a")
     }
 
     /// 新 MAC 是空串（配置里没有配对信息）时原样返回，绝不把规则清成空串。
