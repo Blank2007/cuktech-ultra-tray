@@ -71,8 +71,8 @@
 /// <summary>一台充电器的身份与凭据。Mac 就是它的稳定 id，换机器、改名字都不变。</summary>
 internal sealed class DeviceProfile
 {
-    public string Mac { get; set; } = "";          // "3c:cd:73:27:61:a0"，小写冒号形式
-    public string Name { get; set; } = "";         // 用户起的名，空 = 自动（10 号 Ultra · 61A0）
+    public string Mac { get; set; } = "";          // "02:11:22:33:44:55"，小写冒号形式
+    public string Name { get; set; } = "";         // 用户起的名，空 = 自动（10 号 Ultra · 4455）
     public string TokenHex { get; set; } = "";     // 24 位十六进制
     public bool Enabled { get; set; } = true;      // 暂时不想连的那台（比如收起来了）
 
@@ -167,7 +167,7 @@ internal sealed class DeviceHub : IDeviceView
 
 ### 4.1 面板（每台一块）
 
-- **顶栏标题**：写这台设备的名字（用户起的名字；没起就用「10 号 Ultra · 61A0」；只有一台时仍显示产品名「酷态科 10 号 Ultra」，与 0.5.10 保持一致）。宽度现在是死的 `150 * s`（`PanelWindow.cs:223`），改成 `MeasureText` 自适应 + 省略号，长名字不压状态文字。
+- **顶栏标题**：写这台设备的名字（用户起的名字；没起就用「10 号 Ultra · 4455」；只有一台时仍显示产品名「酷态科 10 号 Ultra」，与 0.5.10 保持一致）。宽度现在是死的 `150 * s`（`PanelWindow.cs:223`），改成 `MeasureText` 自适应 + 省略号，长名字不压状态文字。
 - **状态文字**：每块写自己的（`已连接` / `正在连接…`），不写合计 —— 合计交给托盘 tooltip 和任务栏。
 - **四个页签各自独立**（读数 / 控制 / 模式 / 曲线），这块看读数、那块看曲线，互不干扰。
 - 不做「一格四台」的拼版 —— 有了多块面板之后，P4 那个合计视图大概率为零需求。

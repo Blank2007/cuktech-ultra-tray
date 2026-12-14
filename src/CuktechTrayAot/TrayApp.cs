@@ -959,7 +959,7 @@ internal sealed class TrayApp : WinBase
         return items.ToArray();
     }
 
-    /// <summary>给一台起名字（空名字 = 回到自动名「10 号 Ultra · 61A0」）。</summary>
+    /// <summary>给一台起名字（空名字 = 回到自动名「10 号 Ultra · 4455」）。</summary>
     private void RenameDevice(PanelWindow panel)
     {
         if (panel.Profile is not { } profile || _modalOpen) return;

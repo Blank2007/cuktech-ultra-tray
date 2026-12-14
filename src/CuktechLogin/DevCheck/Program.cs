@@ -301,8 +301,8 @@ internal static class Program
     /// </summary>
     private static void CryptoVectors()
     {
-        const string ssecurity = "8XLjK2bTIS9t3vFiA1lEKQ==";
-        const string nonce = "AAAAAAAAAAAAAAAAAAAAAA==";
+        const string ssecurity = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=";
+        const string nonce = "AAAAAAAAAAAAAAAA";
         const string url = "https://api.io.mi.com/app/v2/homeroom/gethome";
         const string data = "{\"fg\": true, \"fetch_share\": true, \"fetch_share_dev\": true, \"limit\": 300, \"app_ver\": 7}";
         const string payload = "响应密文测试 payload";
@@ -318,7 +318,7 @@ internal static class Program
             ["signed_nonce"] = sn,
             ["enc_params"] = fields.ToDictionary(kv => kv.Key, kv => kv.Value),
             ["enc_payload"] = MiCrypto.EncryptRc4(sn, payload),
-            ["decrypted"] = MiCrypto.DecryptRc4(sn, "0o9rr3RpSBtz0tVpETO3tAIvpWPgsyd6o+E="),
+            ["decrypted"] = MiCrypto.DecryptRc4(sn, "w16ZLGJmrMLoUYoxcvruqT5TXoa0+BQGu/c="),
             ["key_to_hex_hex24"] = MiCrypto.KeyToHex("00112233445566778899aabb") ?? "<null>",
             ["key_to_hex_b64"] = MiCrypto.KeyToHex(Convert.ToBase64String(Encoding.UTF8.GetBytes("123456789012"))) ?? "<null>",
         };

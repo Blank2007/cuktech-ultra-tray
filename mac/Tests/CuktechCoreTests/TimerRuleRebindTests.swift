@@ -8,8 +8,8 @@ import XCTest
 /// 结果是「换了充电器之后定时关闭一条都不响」。
 final class TimerRuleRebindTests: XCTestCase {
 
-    private let oldMac = "3C:CD:73:27:61:A0"
-    private let newMac = "3C:CD:73:31:8B:30"
+    private let oldMac = "02:11:22:33:44:55"
+    private let newMac = "02:11:22:33:44:88"
 
     private func rule(_ mac: String, hour: Int = 22, minute: Int = 30, port: Int? = 1) -> TimerRule {
         TimerRule(deviceMac: mac, port: port, kind: .daily, hour: hour, minute: minute)

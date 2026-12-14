@@ -273,7 +273,7 @@ internal static class MultiDeviceSelfTest
         var old = new Settings
         {
             ConfigVersion = 2,
-            Mac = " 3C:CD:73:27:61:A0 ",
+            Mac = " 02:11:22:33:44:55 ",
             TokenHex = tok,
             PanelPinned = true,
             PanelX = 120,
@@ -289,7 +289,7 @@ internal static class MultiDeviceSelfTest
         if (old.Devices.Count == 1)
         {
             var d0 = old.Devices[0];
-            Check("MAC 去掉首尾空格", d0.Mac == "3C:CD:73:27:61:A0");
+            Check("MAC 去掉首尾空格", d0.Mac == "02:11:22:33:44:55");
             Check("面板状态搬给第一台",
                 d0.PanelPinned && d0.PanelX == 120 && d0.PanelY == 240 && d0.PanelAlwaysOnTop && d0.ChartSeconds == 300
                 && d0.PanelDock == "left" && d0.PanelCollapsed);
@@ -299,33 +299,33 @@ internal static class MultiDeviceSelfTest
         Check("迁移幂等（再跑一次还是一台）", old.Devices.Count == 1);
 
         // 2) 唯一键：MAC 统一小写
-        Check("Id 转小写", new DeviceProfile { Mac = "3C:CD:73:27:61:A0" }.Id == "3c:cd:73:27:61:a0");
+        Check("Id 转小写", new DeviceProfile { Mac = "02:11:22:33:44:5A" }.Id == "02:11:22:33:44:5a");
 
         // 3) 名字：没起名就用 MAC 末四位
-        var anonymous = new DeviceProfile { Mac = "3C:CD:73:27:61:A0" };
-        Check("自动名带末四位", anonymous.DisplayName.EndsWith("61A0", StringComparison.Ordinal));
-        var named = new DeviceProfile { Mac = "3C:CD:73:27:61:A0", Name = "书房" };
+        var anonymous = new DeviceProfile { Mac = "02:11:22:33:44:5A" };
+        Check("自动名带末四位", anonymous.DisplayName.EndsWith("445A", StringComparison.Ordinal));
+        var named = new DeviceProfile { Mac = "02:11:22:33:44:55", Name = "书房" };
         Check("起了名就用起的", named.DisplayName == "书房");
 
         // 4) 两台：Primary 跳过禁用那台，Active 只算启用的
         var two = new Settings { ConfigVersion = 3 };
-        two.Devices.Add(new DeviceProfile { Mac = "3C:CD:73:27:61:A0", TokenHex = tok, Enabled = false, Name = "书房" });
-        two.Devices.Add(new DeviceProfile { Mac = "3C:CD:73:27:61:A1", TokenHex = tok, Enabled = true, Name = "客厅" });
+        two.Devices.Add(new DeviceProfile { Mac = "02:11:22:33:44:55", TokenHex = tok, Enabled = false, Name = "书房" });
+        two.Devices.Add(new DeviceProfile { Mac = "02:11:22:33:44:6a", TokenHex = tok, Enabled = true, Name = "客厅" });
         Check("Primary 挑启用的那台", two.Primary?.Name == "客厅");
         Check("Active 只有一台", two.Active.Count == 1);
         Check("两台都配好时有配置", two.IsComplete);
 
         // 5) 配对结果落盘：同一个 MAC 不新增（大小写不同也算同一台），新 MAC 追加
-        var updated = two.AddOrUpdate("3c:cd:73:27:61:a1", "aabbccddeeff001122334455", "客厅 2");
+        var updated = two.AddOrUpdate("02:11:22:33:44:6A", "aabbccddeeff001122334455", "客厅 2");
         Check("同 MAC 不新增", two.Devices.Count == 2);
         Check("同 MAC 更新到那台", updated.Name == "客厅 2" && updated.TokenHex == "aabbccddeeff001122334455");
         Check("重新配对会把它打开", updated.Enabled);
-        two.AddOrUpdate("3C:CD:73:27:61:A2", tok, "");
+        two.AddOrUpdate("02:11:22:33:44:77", tok, "");
         Check("新 MAC 追加第三台", two.Devices.Count == 3);
 
         // 6) token 不像 token 的不算配好
         var broken = new Settings { ConfigVersion = 3 };
-        broken.Devices.Add(new DeviceProfile { Mac = "3C:CD:73:27:61:A0", TokenHex = "xyz" });
+        broken.Devices.Add(new DeviceProfile { Mac = "02:11:22:33:44:55", TokenHex = "xyz" });
         Check("token 不对不算配好", !broken.IsComplete);
 
         // 7) 任务栏那串的拼法（/ 分隔、掉线写 --、四台起留省略号）

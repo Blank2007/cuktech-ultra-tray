@@ -7,7 +7,7 @@ using Windows.Devices.Bluetooth.Advertisement;
 
 internal static class Program
 {
-    private static readonly ulong Target = 0x3CCD7327_61A0UL; // 3C:CD:73:27:61:A0
+    private static readonly ulong Target = 0x02112233_4455UL; // 02:11:22:33:44:55
 
     private static async Task<int> Main(string[] args)
     {

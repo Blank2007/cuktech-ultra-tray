@@ -136,7 +136,7 @@ final class WizardModel: ObservableObject {
 
     func submitManual() {
         guard let mac = WizardModel.normalizedMac(manualMac) else {
-            error = "MAC 要 6 段十六进制，例如 3C:CD:73:27:61:A0"
+            error = "MAC 要 6 段十六进制，例如 02:11:22:33:44:55"
             return
         }
         let token = manualToken.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -167,7 +167,7 @@ final class WizardModel: ObservableObject {
             status = "从下面挑出你这台充电器"
             devices = [
                 MiDevice(did: "672601331", name: "酷态科 10 号 Ultra", model: "njcuk.fitting.ad1204",
-                         mac: "3C:CD:73:27:61:A0", tokenHex: "00112233445566778899aabb",
+                         mac: "02:11:22:33:44:55", tokenHex: "00112233445566778899aabb",
                          tokenSource: "云端", isCuktech: true, isOnline: true),
                 MiDevice(did: "1043902774", name: "台灯", model: "yeelink.light.lamp1",
                          mac: "", tokenHex: nil, tokenSource: "", isCuktech: false, isOnline: false),
@@ -421,7 +421,7 @@ struct WizardView: View {
             Text("手动填（从 Windows 版 settings.json 抄也行）")
                 .font(.system(size: 10.5, weight: .medium))
                 .foregroundColor(Theme.fg)
-            TextField("3C:CD:73:27:61:A0", text: $model.manualMac)
+            TextField("02:11:22:33:44:55", text: $model.manualMac)
                 .textFieldStyle(.plain)
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundColor(Theme.fg)

@@ -469,7 +469,7 @@ internal static class Program
             }
 
             var demo = new Settings();
-            var d1 = new DeviceProfile { Mac = "3C:CD:73:27:61:A0", Name = "书房", TokenHex = "00112233445566778899aabb" };
+            var d1 = new DeviceProfile { Mac = "02:11:22:33:44:55", Name = "书房", TokenHex = "00112233445566778899aabb" };
             d1.Timers.Add(new TimerRule { Kind = "clock", AtLocal = "23:30", Port = -1 });
             d1.Timers.Add(new TimerRule { Kind = "after", Minutes = 60, Port = 2 });
             demo.Devices.Add(d1);
@@ -494,7 +494,7 @@ internal static class Program
                 if (float.TryParse(a.Substring("--render-scale=".Length), System.Globalization.NumberStyles.Float,
                         System.Globalization.CultureInfo.InvariantCulture, out float v)) rs = v;
             }
-            using var rn = new RenameWindow("书房", "3C:CD:73:27:61:A0");
+            using var rn = new RenameWindow("书房", "02:11:22:33:44:55");
             if (!rn.IsValid) return 3;
             rn.ForceScale(rs);
             rn.SaveRender(OutFile(args, "tmp-rename.png"));

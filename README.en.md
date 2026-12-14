@@ -338,7 +338,7 @@ With two or more (up to four), each charger gets a panel of its own, titled with
   first one (the same MAC just refreshes that device's token)
 * To rename: tray menu → "Devices (N)" → a device → "Rename…". That input box is self-drawn and has **no IME** —
   copy a Chinese name beforehand and paste it with Ctrl+V; leave it empty to keep the automatic name
-  (e.g. "10 号 Ultra · 61A0")
+  (e.g. "10 号 Ultra · 4455")
 * Each panel remembers its own position, pinned state, always-on-top state, current tab and chart span
 * The tray icon shows or hides all of them together; every pinned panel comes back where it was left
 * The taskbar number uses `/` with more than one device (`20.1/32.2W`); an offline device shows `--`, and the tray

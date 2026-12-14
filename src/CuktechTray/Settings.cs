@@ -63,7 +63,7 @@ internal sealed class DeviceProfile
     [JsonIgnore]
     public byte[] TokenBytes => Convert.FromHexString(TokenHex);
 
-    /// <summary>没起名字时的默认名：「10 号 Ultra · 61A0」（MAC 末四位，两台一眼能分开）。</summary>
+    /// <summary>没起名字时的默认名：「10 号 Ultra · 4455」（MAC 末四位，两台一眼能分开）。</summary>
     [JsonIgnore]
     public string AutoName
     {

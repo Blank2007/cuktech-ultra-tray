@@ -286,7 +286,7 @@ internal sealed class PanelWindow : WinBase
 
     /// <summary>
     /// 顶栏那个名字。只有一台设备时仍是产品名「酷态科 10 号 Ultra」—— 与 0.5.x 逐像素一致，
-    /// 单台用户不该看到面板上冒出一个「10 号 Ultra · 61A0」；两台以上才写各自的名字，
+    /// 单台用户不该看到面板上冒出一个「10 号 Ultra · 4455」；两台以上才写各自的名字，
     /// 否则两块面板长得一模一样，根本分不清哪块是哪台。
     /// </summary>
     private string TitleText =>

@@ -386,7 +386,7 @@ internal sealed class RenameWindow : WinBase
         int tw = box.Width - S(24);
         Text(g, shown.Length == 0 ? "" : shown, _fInput, Fg, tx, box.Y, tw, box.Height);
         if (shown.Length == 0)
-            Text(g, "（留空就用自动名，例如「10 号 Ultra · 61A0」）", _fInput, Faint, tx, box.Y, tw, box.Height);
+            Text(g, "（留空就用自动名，例如「10 号 Ultra · 4455」）", _fInput, Faint, tx, box.Y, tw, box.Height);
 
         // 光标：固定在文字末尾（这个窗口不支持左右移动光标，够用）
         int caretX = tx + Measure(g, shown, _fInput) + S(1);

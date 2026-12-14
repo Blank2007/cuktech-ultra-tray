@@ -242,7 +242,7 @@ One charger becomes several: each one gets its own little panel (issue #8).
 * **A "device" submenu in the tray menu**: one line per device with its name and current wattage; picking one brings
   that panel to the front. The submenu also renames, enables / disables and forgets a device (forgetting asks first)
 * **Rename window** (`RenameWindow`): self-drawn, so it has no IME — copy a Chinese name elsewhere and paste it with
-  Ctrl+V; leave it empty to fall back to the automatic name (e.g. "10 号 Ultra · 61A0")
+  Ctrl+V; leave it empty to fall back to the automatic name (e.g. "10 号 Ultra · 4455")
 * **The pairing wizard upserts** instead of overwriting: pairing the same MAC again only refreshes its token
 * **How several devices connect**: they start one after another (next one after the previous is ready, or 6 s), each
   with a phase offset, and one failing device does not disturb the others

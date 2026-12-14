@@ -45,7 +45,7 @@ func queryItems(_ url: URL) -> [String: String] {
 
 final class XiaomiClientTests: XCTestCase {
     // 与 MiCryptoTests 同一套固定值
-    let ssecurity = "A3sMGtnBOelO74Oh2kjAALhpCvJCKcWCaI3zUMmTW7g="
+    let ssecurity = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
 
     // MARK: - JSON 小工具
 

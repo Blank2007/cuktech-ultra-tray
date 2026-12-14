@@ -7,7 +7,7 @@ import CuktechCore
 /// 但小米的广播里自带 MAC，所以匹配设备靠它（这是 kairui1108/cuktech-ble-server
 /// darwin 分支的做法，也是 mac-plan.md §1 里写的那条）。
 public struct MiBeaconAdvertisement: Equatable, Sendable {
-    public let mac: [UInt8]        // 6 字节，从高到低，如 3C:CD:73:27:61:A0
+    public let mac: [UInt8]        // 6 字节，从高到低，如 02:11:22:33:44:55
     public let productId: UInt16
     public let frameCounter: UInt8
 
