@@ -32,6 +32,7 @@ In one line: **fixes issue #13 — on high-scaling displays such as 175%, the ta
 | Real-device self-test | `--standalone --selftest` | AOT checks pass; no charger plugged in on this machine, so the BLE connect sweep found no device (`rc=1`) |
 | UI regression | `tools\check-ui.ps1 -StrictHash` | `UI CHECKS OK (27 hit rects, 121 placement rows, 23 shots, pixel hashes compared)` |
 | 175% render repro | `--standalone --render-taskbar --render-watts=14.1 --render-scale=1.75 --render-dpi=168 --render-height=84` | the 147×84 image shows the full `14.1W` (W present) |
+| CI (tag `v0.6.4`) | GitHub Actions | Windows and Linux runs green; macOS `core tests` and `build (universal)` (swift test / selftest / screenshots / packaging) passed, the `release asset` job stalled on the runner and was cancelled, and the zip was uploaded manually from the same run's `build` job artifact |
 
 > Note: the local main display runs at 100%, so 175% was verified by simulating 168 DPI through `--render-taskbar` plus the ink checks in `--taskbar-selftest`;
 > at 96 DPI everything except the version number in the About window is pixel-identical to the old baseline (the two chart shots already vary with the current time and are exempt from hash comparison).
@@ -48,8 +49,8 @@ In one line: **fixes issue #13 — on high-scaling displays such as 175%, the ta
 | File | Size | What it is |
 | --- | --- | --- |
 | `CuktechTray-0.6.4-win.exe` | **11.2 MB** (11,747,328 bytes) | Windows: portable + installer in one exe |
-| `CuktechTray-0.2.2-mac.zip` | MAC_SIZE_CELL_EN | macOS: the 0.2.2 .app (universal, Apple Silicon and Intel) |
-| `CuktechTray-0.1.0-linux-x64.tar.gz` | LINUX_SIZE_CELL_EN | Linux: the 0.1.0 self-contained x64 bundle (no .NET needed) |
+| `CuktechTray-0.2.2-mac.zip` | **1.88 MB** (1,968,505 bytes) | macOS: the 0.2.2 .app (universal, Apple Silicon and Intel) |
+| `CuktechTray-0.1.0-linux-x64.tar.gz` | **39.3 MB** (41,221,553 bytes) | Linux: the 0.1.0 self-contained x64 bundle (no .NET needed) |
 
 ## Checksums
 
@@ -62,13 +63,17 @@ SHA256 1F6DED5863ECC2E61B2E762EEBC7A93248F6762A1668DB22E18CB255DE9080CF
 
 ```
 File   CuktechTray-0.2.2-mac.zip
-MAC_HASH_BLOCK
+Size   1,968,505 bytes
+SHA256 1A78EF2AB132B1BBD71DE39135D7B7E20462433863EAA5732D768D1F353C1E17
 
 File   CuktechTray-0.1.0-linux-x64.tar.gz
-LINUX_HASH_BLOCK
+Size   41,221,553 bytes
+SHA256 3BA8703519AA66063B5729D4189A06F99638D0BF10357A7D477816B4B07A9B27
 ```
 
 All three checksums were measured from the assets downloaded off the Release page.
+
+> Note: the macOS zip is the artifact uploaded by the `build (universal)` job of this same tag build (`v0.6.4`, `macos.yml`) — that run's `release asset (mac zip)` job stalled on the runner for 24 minutes with no progress, so it was cancelled and the same artifact uploaded manually; the `build` stage's swift test, selftest, screenshots and packaging all passed.
 
 ## Requirements
 

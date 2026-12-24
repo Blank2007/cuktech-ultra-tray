@@ -32,6 +32,7 @@
 | 真机连通自测 | `--standalone --selftest` | AOT 自查全过；本机没插充电器，蓝牙连接段 3 次扫描扫不到设备（`rc=1`） |
 | 界面回归 | `tools\check-ui.ps1 -StrictHash` | `UI CHECKS OK (27 hit rects, 121 placement rows, 23 shots, pixel hashes compared)` |
 | 175% 渲染复现 | `--standalone --render-taskbar --render-watts=14.1 --render-scale=1.75 --render-dpi=168 --render-height=84` | 147×84 的图完整显示 `14.1W`（`W` 在） |
+| CI（tag `v0.6.4`） | GitHub Actions | Windows、Linux 两个 run 全绿；macOS 的 `core tests` 与 `build (universal)`（swift test / selftest / 截图 / 打包）通过，`release asset` job 在 runner 上卡住被取消，zip 由同一次 `build` job 的 artifact 手动上传 |
 
 > 说明：本机主屏是 100% 缩放，175% 是用 `--render-taskbar` 模拟 168 DPI 渲染 + `--taskbar-selftest` 的墨迹检查验证的；
 > 96 DPI 下除关于窗口里的版本号外，其余画面与旧基线逐像素一致（两张曲线图本来就随当前时间变化，不在哈希比较里）。
@@ -48,8 +49,8 @@
 | 文件 | 大小 | 说明 |
 | --- | --- | --- |
 | `CuktechTray-0.6.4-win.exe` | **11.2 MB**（11,747,328 字节） | Windows：绿色版 + 安装器二合一 |
-| `CuktechTray-0.2.2-mac.zip` | MAC_SIZE_CELL | macOS：0.2.2 的 .app（universal，Apple Silicon 与 Intel 都跑） |
-| `CuktechTray-0.1.0-linux-x64.tar.gz` | LINUX_SIZE_CELL | Linux：0.1.0 自包含 x64 包（不用装 .NET） |
+| `CuktechTray-0.2.2-mac.zip` | **1.88 MB**（1,968,505 字节） | macOS：0.2.2 的 .app（universal，Apple Silicon 与 Intel 都跑） |
+| `CuktechTray-0.1.0-linux-x64.tar.gz` | **39.3 MB**（41,221,553 字节） | Linux：0.1.0 自包含 x64 包（不用装 .NET） |
 
 ## 校验
 
@@ -62,13 +63,17 @@ SHA256 1F6DED5863ECC2E61B2E762EEBC7A93248F6762A1668DB22E18CB255DE9080CF
 
 ```
 File   CuktechTray-0.2.2-mac.zip
-MAC_HASH_BLOCK
+Size   1,968,505 bytes
+SHA256 1A78EF2AB132B1BBD71DE39135D7B7E20462433863EAA5732D768D1F353C1E17
 
 File   CuktechTray-0.1.0-linux-x64.tar.gz
-LINUX_HASH_BLOCK
+Size   41,221,553 bytes
+SHA256 3BA8703519AA66063B5729D4189A06F99638D0BF10357A7D477816B4B07A9B27
 ```
 
 三份产物的哈希都是从 Release 页面下载回来实测的。
+
+> 说明：macOS 这份 zip 取同一次 tag 构建（`v0.6.4` 的 `macos.yml`）里 `build (universal)` job 上传的 artifact——该次 `release asset (mac zip)` job 在 runner 上卡住、24 分钟没有进展，取消后手动上传同一份产物；`build` 阶段的 swift test、selftest、截图和打包都通过。
 
 ## 系统要求
 
