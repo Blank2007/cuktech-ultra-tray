@@ -82,6 +82,7 @@ internal static class Program
         a.Equals("--update-selftest", StringComparison.OrdinalIgnoreCase) ||
         a.Equals("--install-selftest", StringComparison.OrdinalIgnoreCase) ||
         a.Equals("--multi-selftest", StringComparison.OrdinalIgnoreCase) ||
+        a.Equals("--taskbar-selftest", StringComparison.OrdinalIgnoreCase) ||
         a.Equals("--panel-zombie", StringComparison.OrdinalIgnoreCase) ||
         a.StartsWith("--instance-tag", StringComparison.OrdinalIgnoreCase) ||
         a.StartsWith("--render", StringComparison.OrdinalIgnoreCase) ||
@@ -114,6 +115,9 @@ internal static class Program
 
         // 多设备数据层：老配置迁移、Primary/Active 选择规则、配对落盘去重
         if (Has(args, "--multi-selftest")) return MultiDeviceSelfTest.Run();
+
+        // 任务栏那行字的字体/高 DPI 回归（issue #13）：像素字体、拟合字号、结尾 W 不被丢掉
+        if (Has(args, "--taskbar-selftest")) return TaskbarTextSelfCheck.Run();
 
         // 定时关闭的调度逻辑（纯内存，不连充电器）：时间算子 + 挂起 / 补执行 / 作废
         if (Has(args, "--timer-selftest")) return TimerService.SelfTest.Run();
@@ -376,12 +380,17 @@ internal static class Program
         }
 
         // 任务栏数字自查：低完整性环境里 SetParent 挂不上任务栏，抓不到真机图。
-        // 这里用真机同一套字体（Segoe UI Bold 11pt × 缩放）和配色（WattStyle.Total）
-        // 把那一小块（84 dip 宽 × 任务栏高）画成透明 PNG，给文档配图用。
+        // 这里走真机同一套画法（TaskbarWindow.DrawText：Segoe UI Bold、宽度档位字号、像素单位）
+        // 和配色（WattStyle.Total），把那一小块（84 dip 宽 × 任务栏高）画成透明 PNG，给文档配图用。
+        // --render-watts= / --render-width= / --render-dpi= 用来复现 issue #13：
+        // 例如 --render-watts=14.1 --render-dpi=168 就是 175% 缩放的 147px 窗口（旧版这里丢 W）。
         if (Has(args, "--render-taskbar"))
         {
             float ts = 1.25f;
             int th = 60;
+            double twatts = 6.0;
+            double twidth = 84;
+            float tdpi = 96f;
             foreach (var a in args)
             {
                 if (a.StartsWith("--render-scale=", StringComparison.OrdinalIgnoreCase)
@@ -389,31 +398,32 @@ internal static class Program
                         System.Globalization.CultureInfo.InvariantCulture, out float tsv)) ts = tsv;
                 if (a.StartsWith("--render-height=", StringComparison.OrdinalIgnoreCase)
                     && int.TryParse(a.Substring("--render-height=".Length), out int thv)) th = Math.Max(16, thv);
+                if (a.StartsWith("--render-watts=", StringComparison.OrdinalIgnoreCase)
+                    && double.TryParse(a.Substring("--render-watts=".Length), System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out double twv)) twatts = twv;
+                if (a.StartsWith("--render-width=", StringComparison.OrdinalIgnoreCase)
+                    && double.TryParse(a.Substring("--render-width=".Length), System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out double twdv)) twidth = twdv;
+                if (a.StartsWith("--render-dpi=", StringComparison.OrdinalIgnoreCase)
+                    && float.TryParse(a.Substring("--render-dpi=".Length), System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out float tdpiv)) tdpi = Math.Clamp(tdpiv, 48f, 384f);
             }
-            int tw = (int)Math.Round(84 * ts);
-            double watts = 6.0;
+            int tw = (int)Math.Round(twidth * ts);
+            double watts = twatts;
             string text = WattStyle.Format(watts) + "W";
             var color = WattStyle.Total(watts);
             using var tbmp = new System.Drawing.Bitmap(tw, th, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            tbmp.SetResolution(tdpi, tdpi);
             using (var g = System.Drawing.Graphics.FromImage(tbmp))
-            using (var font = new System.Drawing.Font("Segoe UI", (float)(11.0 * ts),
-                       System.Drawing.FontStyle.Bold, System.Drawing.GraphicsUnit.Point))
-            using (var brush = new System.Drawing.SolidBrush(color))
-            using (var fmt = new System.Drawing.StringFormat
-            {
-                Alignment = System.Drawing.StringAlignment.Center,
-                LineAlignment = System.Drawing.StringAlignment.Center,
-                FormatFlags = System.Drawing.StringFormatFlags.NoWrap,
-            })
             {
                 g.Clear(System.Drawing.Color.Transparent);
-                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-                g.DrawString(text, font, brush, new System.Drawing.RectangleF(0, 0, tw, th), fmt);
+                float wantedPx = TaskbarWindow.FontPx(TaskbarWindow.BaseFontPt * twidth / TaskbarWindow.BaseWidthDip, ts);
+                TaskbarWindow.DrawText(g, text, color, tw, th, wantedPx);
             }
             tbmp.Save(OutFile(args, "tmp-taskbar-digit.png"),
                 System.Drawing.Imaging.ImageFormat.Png);
-            LogSink.Write("[probe] rendered taskbar digit " + text + " " + tw + "x" + th);
+            LogSink.Write("[probe] rendered taskbar digit " + text + " " + tw + "x" + th
+                + " dpi=" + tdpi + " width=" + twidth + "dip scale=" + ts);
             return 0;
         }
 

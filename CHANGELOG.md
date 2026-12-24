@@ -3,6 +3,27 @@
 这个项目最早只在我自己的一台电脑上跑，后来放到了 GitHub 上，所以下面是按「做过什么」整理的，
 版本号一路加到这里，方便对上安装包里的文件版本。
 
+## 0.6.4 — 2026-12-24
+
+修 issue #13：**高 DPI 屏上任务栏功率到 10W 往上会把结尾的 `W` 丢掉**——`8.1W` 显示正常，`14.1W` 只剩 `14.1`。
+
+- **原因**：任务栏数字原来用「点」单位的 GDI+ 字体（`Segoe UI Bold 11pt × 缩放`）画进按物理像素创建的 DIB 位图。
+  位图从屏幕继承 DPI，GDI+ 又把点字号按 DPI/96 乘一遍——175% 缩放的屏上字号被放大两次：`14.1W` 量宽 153.8 px，
+  超过 84 dip 窗口的 147 px；GDI+ 居中 + 不换行时会把放不下的**整个末尾字符**丢掉，所以 5 个字符的 `14.1W` 只剩 `14.1`，
+  而 4 个字符的 `8.1W`（127.2 px）刚好放得下，看起来就是「低于 10W 才有 W」。
+- **改法**：
+  - 任务栏数字改用**像素单位字体**（`GraphicsUnit.Pixel`，px = pt × 缩放 × 96 / 72），和 AOT 里其它自绘文字（`GdiText`）同一路线，不再被 GDI+ 二次放大；
+    画字的 DIB 位图先 `SetResolution(96, 96)`
+  - 新增 `FitFontPx` 缩字号保险（两侧各留 2 px、最小 6 px）：窄窗口、四台设备拼成的长串（`12.3/12.3/12.3/…W`）都能完整放下
+  - 旧的 WinForms 0.3.3 版 `TaskbarWidget.cs` 同一处一起改了
+  - 新增 `--taskbar-selftest`（7 组断言）并接进 `tools\check-ui.ps1`；`--render-taskbar` 新增 `--render-watts=` / `--render-width=` / `--render-dpi=`
+- **验证**：AOT 版 `--taskbar-selftest` / `--timer-selftest` / `--multi-selftest` / `--install-selftest` 全 `rc=0`；
+  `--selftest` 的 AOT 自查全过、蓝牙连接段因本机没插充电器扫不到设备；`tools\check-ui.ps1 -StrictHash` 通过
+  （27 命中区 / 121 摆放行 / 23 张图；96 DPI 下只有关于窗口里的版本号变了，两张曲线图本就随当前时间变化不参与哈希比较）。
+- **说明**：本机主屏是 100% 缩放，175% 是用 `--render-taskbar --render-watts=14.1 --render-scale=1.75 --render-dpi=168 --render-height=84`
+  模拟 168 DPI 渲染（147×84 图里 `14.1W` 完整）+ 墨迹自检验证的；请 issue #13 的反馈者装了 0.6.4 后帮忙确认。
+  细节记在 [docs/issue-13-taskbar-w.md](docs/issue-13-taskbar-w.md)。macOS 0.2.2 与 Linux 0.1.0 这版没改代码，Release 仍附上它们的构建产物。
+
 ## 0.6.3 — 2026-12-08
 
 这一版是三件事碰在一起：**按 GitHub 上的两份审查报告把 Windows 与 macOS 修了一遍**、**功率面板可以贴边收成浮球**（PR #12），

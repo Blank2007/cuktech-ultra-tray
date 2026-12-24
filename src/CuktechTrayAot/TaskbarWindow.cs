@@ -21,6 +21,10 @@ internal enum TaskbarPlace { Auto, Center, Right, Custom }
 ///   3. 每次重排都把窗口提到兄弟窗口最前 —— 以前挂上去之后再没动过 z 序，
 ///      拖到托盘区会被 TrayNotifyWnd 整块盖住，看着就是「挪不过去」；
 ///   4. 捕获被抢走时（WM_CAPTURECHANGED）收尾，不再卡在「拖动中」.
+///
+/// 0.6.4（issue #13「≥10W 时结尾的 W 不见了」）：
+///   字体从 GraphicsUnit.Point 换成 GraphicsUnit.Pixel（见 FontPx / CreateFont），
+///   超宽时按测得宽度等比缩字号（见 FitFontPx），高 DPI 屏与多台长串都不会再丢尾部字符。
 /// </summary>
 internal sealed class TaskbarWindow : WinBase
 {
@@ -49,7 +53,6 @@ internal sealed class TaskbarWindow : WinBase
     private bool _dragMoved;
     private int _dragCursorX;
     private int _dragOriginX;
-    private Font? _font;
 
     internal TaskbarWindow(Settings settings, Action onOpen)
     {
@@ -84,7 +87,7 @@ internal sealed class TaskbarWindow : WinBase
     /// 按字数估个够用的宽度：单台「32.2W」6 个字正好是 84，跟 BaseWidthDip 对齐；
     /// 多台「20.1/32.2W」10 个字 → 140，三台顶到上限 160。
     /// </summary>
-    private static int AutoWidthDip(string text)
+    internal static int AutoWidthDip(string text)
         => text.Length <= 6 ? 0 : (int)Math.Ceiling(text.Length * (double)BaseWidthDip / 6.0);
 
     /// <summary>字号跟着宽度走：宽 84 时 11 号，宽 160 时约 21 号。</summary>
@@ -175,8 +178,6 @@ internal sealed class TaskbarWindow : WinBase
     {
         _settings.TaskbarWidthDip = ClampWidth(dip);
         _settings.Save();
-        _font?.Dispose();
-        _font = null;
         Reposition(true);
         LogSink.Write("[taskbar] 宽度 dip=" + _settings.TaskbarWidthDip + " font=" + FontPt.ToString("F1"));
     }
@@ -224,8 +225,6 @@ internal sealed class TaskbarWindow : WinBase
         _settings.TaskbarPlace = PlaceKey(TaskbarPlace.Auto);
         _settings.TaskbarWidthDip = BaseWidthDip;
         _settings.Save();
-        _font?.Dispose();
-        _font = null;
         Reposition(true);
         LogSink.Write("[taskbar] 位置与大小都已重置（自动 + 宽 84）");
     }
@@ -263,8 +262,6 @@ internal sealed class TaskbarWindow : WinBase
         }
 
         _parent = IntPtr.Zero;
-        _font?.Dispose();
-        _font = null;
         Dispose();
     }
 
@@ -350,13 +347,65 @@ internal sealed class TaskbarWindow : WinBase
 
     // ---- 绘制 ----
 
-    private Font Font2()
+    private const float FitPaddingPx = 2f;
+    private const float MinFontPx = 6f;
+
+    /// <summary>
+    /// 逻辑字号（pt，随 84dip→11pt 的宽度档位走）× 窗口缩放 → 像素大小。
+    /// 必须配合 <see cref="CreateFont"/> 的 GraphicsUnit.Pixel 使用，不能再用 GraphicsUnit.Point：
+    /// issue #13 —— 每帧画的 DIB 位图在高 DPI 屏上自带 96×缩放 的分辨率（175% 屏是 168dpi），
+    /// Graphics.FromImage 继承这个 DPI，Point 字体于是被再乘一次 DPI/96（11pt 当 19.25pt 画），
+    /// 「14.1W」量出来 153.8px > 147px 的 84dip 窗口，GDI+ 居中+NoWrap 放不下就把尾部整字丢掉，
+    /// 于是 8.1W 还完整、14.1W 只剩 14.1 —— 看起来就是「≥10W 时 W 不见了」。
+    /// 像素单位不随 Graphics 的 DPI 变化（96/168dpi 位图上量出来一样），从根上避开二次放大。
+    /// </summary>
+    internal static float FontPx(double pt, double scale) => (float)(pt * scale * 96.0 / 72.0);
+
+    internal static Font CreateFont(float px)
+        => new("Segoe UI", px, FontStyle.Bold, GraphicsUnit.Pixel);
+
+    internal static StringFormat NewTextFormat() => new()
     {
-        float pt = (float)(FontPt * _scale);
-        if (_font is not null && Math.Abs(_font.SizeInPoints - pt) < 0.05f) return _font;
-        _font?.Dispose();
-        _font = new Font("Segoe UI", pt, FontStyle.Bold, GraphicsUnit.Point);
-        return _font;
+        Alignment = StringAlignment.Center,
+        LineAlignment = StringAlignment.Center,
+        FormatFlags = StringFormatFlags.NoWrap,
+    };
+
+    /// <summary>
+    /// 用真正绘制时的字体/格式量宽度，超宽就等比缩字号，保证整串（含末尾 W）都落在窗口内。
+    /// GDI+ 遇到放不下的串不会自己省略或裁一半，而是把尾部字符整个丢掉；单台 5 个字符在
+    /// 84dip 下始终放得下，但多台那串（最长 4 台「12.3/12.3/12.3/…W」，16 字）在 160dip
+    /// 上限下量出来 275px，必须靠这里兜底。
+    /// </summary>
+    internal static float FitFontPx(Graphics g, string text, float wantedPx, int widthPx)
+    {
+        if (string.IsNullOrEmpty(text) || wantedPx <= 0 || widthPx <= 0) return wantedPx;
+        float limit = Math.Max(4f, widthPx - 2 * FitPaddingPx);
+        float px = wantedPx;
+        using var fmt = NewTextFormat();
+        for (int i = 0; i < 4; i++)
+        {
+            using var font = CreateFont(px);
+            float need = g.MeasureString(text, font, 100000, fmt).Width;
+            if (need <= limit) break;
+            px = Math.Max(MinFontPx, px * limit / need);
+        }
+        return px;
+    }
+
+    /// <summary>
+    /// 任务栏那行字唯一的绘制入口：运行时 Redraw、--render-taskbar 探针、--taskbar-selftest
+    /// 都走这里，自检画的就是用户看到的那一版。调用方负责先 g.Clear(Transparent)。
+    /// </summary>
+    internal static void DrawText(Graphics g, string text, Color color, int widthPx, int heightPx, float wantedPx)
+    {
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        float px = FitFontPx(g, text, wantedPx, widthPx);
+        using var font = CreateFont(px);
+        using var brush = new SolidBrush(color);
+        using var fmt = NewTextFormat();
+        g.DrawString(text, font, brush, new RectangleF(0, 0, widthPx, heightPx), fmt);
     }
 
     private void Redraw()
@@ -378,22 +427,13 @@ internal sealed class TaskbarWindow : WinBase
 
         string text = _text;
         Color color = _color;
-        var font = Font2();
+        float wantedPx = FontPx(FontPt, _scale);
 
         // 子窗口的 UpdateLayeredWindow 坐标是「父客户区坐标」，不是屏幕坐标
         TaskbarPaint.PaintLayered(Hwnd, w, h, me.Left - parentX, me.Top - parentY, (g, cw, ch) =>
         {
             g.Clear(Color.Transparent);
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-            using var brush = new SolidBrush(color);
-            using var fmt = new StringFormat
-            {
-                Alignment = StringAlignment.Center,
-                LineAlignment = StringAlignment.Center,
-                FormatFlags = StringFormatFlags.NoWrap,
-            };
-            g.DrawString(text, font, brush, new RectangleF(0, 0, cw, ch), fmt);
+            DrawText(g, text, color, cw, ch, wantedPx);
         });
     }
 
@@ -572,8 +612,12 @@ internal static class TaskbarPaint
         try
         {
             using (var bmp = new Bitmap(w, h, w * 4, PixelFormat.Format32bppArgb, bits))
-            using (var g = Graphics.FromImage(bmp))
             {
+                // 这层 DIB 位图默认带屏幕 DPI（高缩放屏上是 168 等），Graphics 会继承；
+                // 钉回 96 作双保险：以后就算有人在回调里用 Point 字体，也不会再被二次放大。
+                // 必须在 Graphics.FromImage 之前设置，Graphics 在创建时就记下 DPI。
+                bmp.SetResolution(96, 96);
+                using var g = Graphics.FromImage(bmp);
                 draw(g, w, h);
 
                 var dst = new Native.POINT(dstX, dstY);
@@ -598,5 +642,255 @@ internal static class TaskbarPaint
         }
 
         return ok;
+    }
+}
+
+/// <summary>
+/// issue #13 的回归自测（<c>--taskbar-selftest</c>，也挂在 CI 的 check-ui 里）。
+/// 不连充电器、不要任务栏，纯 GDI+：验证任务栏那行字在 100%~250% 缩放、56~160dip 宽度、
+/// 单台/多台/掉线各种串下，整串（尤其是结尾的 W）都落在窗口里、没有被 GDI+ 整字丢掉。
+///
+/// 覆盖点：
+///   1. 字体现用 GraphicsUnit.Pixel（Point 在高 DPI 的 DIB 上会被二次放大，是 #13 的根因）；
+///   2. 同一像素字号在 96dpi 与 168dpi 位图上量宽、墨迹一致（像素字体不随 Graphics DPI 缩放）；
+///   3. 单台各串在 7 档缩放 × 7 档宽度下都不缩字号且放得下；
+///   4. 多台各串按运行时同款「宽度随字数撑开」规则取宽，拟合字号后放得下；
+///   5. 175% 缩放、84dip（147px）窗口下「14.1W」与「8.1W」都完整画出 W（issue 截图场景）；
+///   6. 4 台长串在 160dip 下确实触发了缩字号，且缩完仍放得下、W 仍在。
+/// </summary>
+internal static class TaskbarTextSelfCheck
+{
+    private static int _bad;
+
+    private static void Check(string what, bool ok)
+    {
+        if (ok) return;
+        _bad++;
+        LogSink.Write("[taskbar-selftest] 失败：" + what);
+    }
+
+    private readonly record struct Ink(int MinX, int MaxX, int MinY, int MaxY, int Runs)
+    {
+        public int Width => MaxX < 0 ? 0 : MaxX - MinX + 1;
+    }
+
+    private static Ink MeasureInk(Bitmap bmp)
+    {
+        var rect = new Rectangle(0, 0, bmp.Width, bmp.Height);
+        var data = bmp.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+        try
+        {
+            int stride = Math.Abs(data.Stride);
+            byte[] buf = new byte[stride * bmp.Height];
+            Marshal.Copy(data.Scan0, buf, 0, buf.Length);
+            int minX = int.MaxValue, maxX = -1, minY = int.MaxValue, maxY = -1;
+            var cols = new bool[bmp.Width];
+            for (int y = 0; y < bmp.Height; y++)
+            {
+                int row = y * stride;
+                for (int x = 0; x < bmp.Width; x++)
+                {
+                    if (buf[row + x * 4 + 3] < 8) continue;
+                    cols[x] = true;
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                }
+            }
+            if (maxX < 0) return new Ink(-1, -1, -1, -1, 0);
+            int runs = 0;
+            bool inRun = false;
+            for (int x = 0; x < bmp.Width; x++)
+            {
+                if (cols[x] && !inRun) { runs++; inRun = true; }
+                else if (!cols[x]) inRun = false;
+            }
+            return new Ink(minX, maxX, minY, maxY, runs);
+        }
+        finally
+        {
+            bmp.UnlockBits(data);
+        }
+    }
+
+    /// <summary>按指定位图 DPI 画一次，返回墨迹包围盒。DPI 决定 Graphics 继承的分辨率。</summary>
+    private static Ink RenderInk(string text, float px, int w, int h, float dpi)
+    {
+        using var bmp = new Bitmap(Math.Max(1, w), Math.Max(1, h), PixelFormat.Format32bppArgb);
+        bmp.SetResolution(dpi, dpi);
+        using var g = Graphics.FromImage(bmp);
+        g.Clear(Color.Transparent);
+        TaskbarWindow.DrawText(g, text, WattStyle.Cool, w, h, px);
+        return MeasureInk(bmp);
+    }
+
+    private static float MeasureText(Graphics g, string text, float px)
+    {
+        using var font = TaskbarWindow.CreateFont(px);
+        using var fmt = TaskbarWindow.NewTextFormat();
+        return g.MeasureString(text, font, 100000, fmt).Width;
+    }
+
+    private static float WantedPx(int widthDip, double scale)
+        => TaskbarWindow.FontPx(TaskbarWindow.BaseFontPt * widthDip / TaskbarWindow.BaseWidthDip, scale);
+
+    private static int WindowW(int widthDip, double scale) => (int)Math.Round(widthDip * scale);
+
+    private static int WindowH(double scale) => Math.Max(16, (int)Math.Round(48 * scale));
+
+    public static int Run()
+    {
+        _bad = 0;
+        const float FitTol = 0.15f;
+        double[] scales = { 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5 };
+        int[] widths = { 56, 72, 84, 104, 120, 140, 160 };
+        string[] singles = { "8.1W", "9.9W", "10.0W", "14.1W", "32.2W", "65.4W", "100W", "120W", "240W", "--" };
+        string[] multis = { "20.1/32.2W", "1.0/2.0/3.0W", "12.3/12.3/12.3/…W", "120/120/120/…W", "--/--/--/--W" };
+
+        // 1) 字体单位必须是像素：Point 会在高 DPI 位图上被 Graphics 再乘一次 DPI/96
+        using (var f = TaskbarWindow.CreateFont(25.67f))
+        {
+            Check("CreateFont 用 Pixel 单位", f.Unit == GraphicsUnit.Pixel);
+            Check("CreateFont 字号为 25.67px", Math.Abs(f.Size - 25.67f) < 0.01f);
+        }
+
+        // 2) 同一像素字号、同一窗口尺寸下，96dpi 与 168dpi 位图量宽/墨迹应一致
+        using (var b96 = new Bitmap(400, 140, PixelFormat.Format32bppArgb))
+        using (var b168 = new Bitmap(400, 140, PixelFormat.Format32bppArgb))
+        {
+            b96.SetResolution(96, 96);
+            b168.SetResolution(168, 168);
+            using var g96 = Graphics.FromImage(b96);
+            using var g168 = Graphics.FromImage(b168);
+            Check("96dpi 位图 Graphics.DpiX=96", Math.Abs(g96.DpiX - 96f) < 0.5f);
+            Check("168dpi 位图 Graphics.DpiX=168", Math.Abs(g168.DpiX - 168f) < 0.5f);
+            float px175 = WantedPx(84, 1.75);
+            Check("175% 84dip 字号=25.67px", Math.Abs(px175 - 25.67f) < 0.05f);
+            float n96 = MeasureText(g96, "14.1W", px175);
+            float n168 = MeasureText(g168, "14.1W", px175);
+            Check("96/168dpi 像素字体量宽一致（14.1W）", Math.Abs(n96 - n168) < 0.01f);
+            Check("96/168dpi 像素字体量宽一致（8.1W）", Math.Abs(MeasureText(g96, "8.1W", px175) - MeasureText(g168, "8.1W", px175)) < 0.01f);
+            // 175% 84dip 窗口 147px：14.1W 必须放得下（limit = 147 - 4 = 143）
+            float lim = WindowW(84, 1.75) - 4f;
+            Check("175% 147px 窗口 14.1W 量宽<=143px", n168 <= lim + FitTol);
+            Check("175% 147px 窗口 8.1W 量宽<=143px", MeasureText(g168, "8.1W", px175) <= lim + FitTol);
+        }
+
+        // 3) 单台：7 档缩放 × 7 档宽度。字号不缩（宽 84→11pt 的档位已经够），量宽必须落在窗口内。
+        using (var bmp = new Bitmap(400, 140, PixelFormat.Format32bppArgb))
+        using (var g = Graphics.FromImage(bmp))
+        {
+            bmp.SetResolution(96, 96);
+            foreach (double sc in scales)
+            {
+                foreach (int wd in widths)
+                {
+                    int wpx = WindowW(wd, sc);
+                    float wanted = WantedPx(wd, sc);
+                    foreach (string text in singles)
+                    {
+                        float fit = TaskbarWindow.FitFontPx(g, text, wanted, wpx);
+                        string tag = "单台 '" + text + "' " + wd + "dip@" + sc + "x";
+                        if (text.Length > 0 && text[^1] == 'W')
+                            Check(tag + " 不缩字号", Math.Abs(fit - wanted) < 0.001f);
+                        float need = MeasureText(g, text, fit);
+                        Check(tag + " 拟合后放得下 need=" + need.ToString("F1") + " limit=" + (wpx - 4),
+                            need <= wpx - 4 + FitTol);
+                    }
+                }
+            }
+
+            // 4) 多台：运行时宽度会被 AutoWidthDip 撑开，按同一规则算有效宽度再拟合
+            foreach (double sc in scales)
+            {
+                foreach (int req in new[] { 56, 84, 160 })
+                {
+                    foreach (string text in multis)
+                    {
+                        int eff = TaskbarWindow.ClampWidth(Math.Max(req, TaskbarWindow.AutoWidthDip(text)));
+                        int wpx = WindowW(eff, sc);
+                        float wanted = WantedPx(eff, sc);
+                        float fit = TaskbarWindow.FitFontPx(g, text, wanted, wpx);
+                        float need = MeasureText(g, text, fit);
+                        string tag = "多台 '" + text + "' 有效宽" + eff + "dip@" + sc + "x";
+                        Check(tag + " 拟合后放得下 need=" + need.ToString("F1") + " limit=" + (wpx - 4),
+                            need <= wpx - 4 + FitTol);
+                        Check(tag + " 字号不小于下限", fit >= 6f - 0.001f);
+                    }
+                }
+            }
+        }
+
+        // 5) 真画一遍：墨迹必须出现、落在窗口内，且完整串比去掉末尾 W 的同一 px 版本明显更宽。
+        //    96dpi 与 168dpi 下墨迹一致（像素字体不吃位图 DPI）。
+        foreach (double sc in scales)
+        {
+            foreach (int wd in new[] { 56, 84, 160 })
+            {
+                int wpx = WindowW(wd, sc);
+                int hpx = WindowH(sc);
+                float wanted = WantedPx(wd, sc);
+                foreach (string text in new[] { "8.1W", "9.9W", "14.1W", "32.2W", "100W", "120W", "240W" })
+                {
+                    using var bmp = new Bitmap(wpx, hpx, PixelFormat.Format32bppArgb);
+                    bmp.SetResolution(96, 96);
+                    using var g = Graphics.FromImage(bmp);
+                    float fit = TaskbarWindow.FitFontPx(g, text, wanted, wpx);
+                    string tag = "墨迹 '" + text + "' " + wd + "dip@" + sc + "x";
+                    Ink full = RenderInk(text, fit, wpx, hpx, 96);
+                    Ink tail = RenderInk(text[..^1], fit, wpx, hpx, 96);
+                    Check(tag + " 有墨迹", full.Width > 0);
+                    Check(tag + " 未越出窗口 x=" + full.MinX + ".." + full.MaxX + " w=" + wpx,
+                        full.MinX >= 0 && full.MaxX < wpx);
+                    Check(tag + " 末尾 W 已画出（墨迹多 " + (full.Width - tail.Width) + "px）",
+                        full.Width - tail.Width >= 4);
+                }
+            }
+        }
+
+        // 6) issue #13 截图场景 + 高 DPI 一致性：175% / 84dip = 147×84，14.1W 与 8.1W 完整画出 W
+        {
+            int wpx = WindowW(84, 1.75);
+            int hpx = WindowH(1.75);
+            float fit;
+            using (var mb = new Bitmap(400, 140, PixelFormat.Format32bppArgb))
+            using (var mg = Graphics.FromImage(mb))
+            {
+                mb.SetResolution(96, 96);
+                fit = TaskbarWindow.FitFontPx(mg, "14.1W", WantedPx(84, 1.75), wpx);
+            }
+            foreach (string text in new[] { "8.1W", "14.1W" })
+            {
+                Ink a = RenderInk(text, fit, wpx, hpx, 96);
+                Ink b = RenderInk(text, fit, wpx, hpx, 168);
+                Ink noW = RenderInk(text[..^1], fit, wpx, hpx, 96);
+                Check("175% '" + text + "' 96dpi 墨迹完整", a.Width > 0 && a.MinX >= 0 && a.MaxX < wpx);
+                Check("175% '" + text + "' W 已画出（墨迹多 " + (a.Width - noW.Width) + "px）", a.Width - noW.Width >= 8);
+                Check("175% '" + text + "' 96/168dpi 墨迹一致（" + a.MinX + ".." + a.MaxX + " vs " + b.MinX + ".." + b.MaxX + "）",
+                    Math.Abs(a.MinX - b.MinX) <= 1 && Math.Abs(a.MaxX - b.MaxX) <= 1 && Math.Abs(a.MinY - b.MinY) <= 1 && Math.Abs(a.MaxY - b.MaxY) <= 1);
+            }
+        }
+
+        // 7) 4 台长串在 160dip 上限下必须确实缩字号（否则 GDI+ 丢尾字），缩完仍放得下且 W 完整
+        using (var bmp = new Bitmap(160, 60, PixelFormat.Format32bppArgb))
+        using (var g = Graphics.FromImage(bmp))
+        {
+            const string longText = "12.3/12.3/12.3/…W";
+            float wanted = WantedPx(160, 1.0);
+            float fit = TaskbarWindow.FitFontPx(g, longText, wanted, 160);
+            float need = MeasureText(g, longText, fit);
+            Check("4台串 160dip 触发缩字号（wanted=" + wanted.ToString("F1") + " fit=" + fit.ToString("F1") + "）", fit < wanted - 0.5f);
+            Check("4台串 160dip 缩完放得下 need=" + need.ToString("F1"), need <= 156 + FitTol);
+            Ink full = RenderInk(longText, fit, 160, 48, 96);
+            Ink tail = RenderInk(longText[..^1], fit, 160, 48, 96);
+            Check("4台串 160dip 墨迹范围 x=" + full.MinX + ".." + full.MaxX, full.MinX >= 0 && full.MaxX < 160);
+            Check("4台串 160dip 末尾 W 已画出（墨迹多 " + (full.Width - tail.Width) + "px）", full.Width - tail.Width >= 4);
+        }
+
+        LogSink.Write("[taskbar-selftest] " + (_bad == 0
+            ? "ok 像素字体/96-168dpi 量宽与墨迹一致/单台 7×7×10 不缩字号且放得下/多台 5 串拟合放得下/175% 14.1W·8.1W 含 W/4台长串缩字号含 W 全过"
+            : "failed " + _bad));
+        return _bad == 0 ? 0 : 1;
     }
 }

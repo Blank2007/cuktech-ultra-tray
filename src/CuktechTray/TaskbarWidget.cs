@@ -19,6 +19,11 @@ namespace CuktechTray;
 /// 位置：默认摆在开始按钮左边；用鼠标按住数字就能拖到任务栏任意位置，位置记进 settings.json
 /// （TaskbarLeftDip）。托盘菜单里有「重置任务栏数字位置」回到自动摆位。
 /// 做法参考 AF-Media-Bar / TrafficMonitor（见 docs/taskbar-component.md）。
+///
+/// 0.6.4（issue #13「≥10W 时结尾的 W 不见了」）：与 AOT 版同一处病根 ——
+/// 每帧画的 DIB 位图在高 DPI 屏上自带 96×缩放 的分辨率，Graphics.FromImage 继承它，
+/// Point 字体于是被再乘一次 DPI/96，文字超出 84dip 窗口后 GDI+ 把尾部整字丢掉。
+/// 这里同样改成 GraphicsUnit.Pixel + 放不下就等比缩字号 + 位图 DPI 钉回 96。
 /// </summary>
 internal sealed class TaskbarWidget : Form
 {
@@ -53,8 +58,6 @@ internal sealed class TaskbarWidget : Form
     private bool _dragMoved;
     private int _dragCursorX;
     private int _dragOriginX;
-
-    private Font? _font;
 
     internal TaskbarWidget(Settings settings, Action onOpen)
     {
@@ -222,15 +225,6 @@ internal sealed class TaskbarWidget : Form
     private string Text2(Snapshot snap)
         => !snap.Connected ? "--" : WattStyle.Format(snap.TotalWatts) + "W";
 
-    private Font Font2()
-    {
-        float pt = (float)(FontPt * _scale);
-        if (_font is not null && Math.Abs(_font.SizeInPoints - pt) < 0.05f) return _font;
-        _font?.Dispose();
-        _font = new Font("Segoe UI", pt, FontStyle.Bold, GraphicsUnit.Point);
-        return _font;
-    }
-
     /// <summary>把当前内容整张重画给系统（不是增量绘制，所以不会留下上一帧的残影）。</summary>
     private void Redraw()
     {
@@ -251,7 +245,7 @@ internal sealed class TaskbarWidget : Form
 
         string text = Text2(_snap);
         Color color = _snap.Connected ? WattStyle.Total(_snap.TotalWatts) : WattStyle.Dim;
-        var font = Font2();
+        float wantedPx = (float)(FontPt * _scale * 96.0 / 72.0);
 
         // 子窗口的 UpdateLayeredWindow 坐标是"父客户区坐标"，不是屏幕坐标
         TaskbarNative.PaintLayered(Handle, w, h, me.Left - parentX, me.Top - parentY, (g, cw, ch) =>
@@ -266,6 +260,17 @@ internal sealed class TaskbarWidget : Form
                 LineAlignment = StringAlignment.Center,
                 FormatFlags = StringFormatFlags.NoWrap,
             };
+            // 放不下就等比缩字号，别让 GDI+ 把结尾的 W 整个丢掉（issue #13）
+            float px = wantedPx;
+            float limit = Math.Max(4f, cw - 4f);
+            for (int i = 0; i < 4; i++)
+            {
+                using var probe = new Font("Segoe UI", px, FontStyle.Bold, GraphicsUnit.Pixel);
+                float need = g.MeasureString(text, probe, 100000, fmt).Width;
+                if (need <= limit) break;
+                px = Math.Max(6f, px * limit / need);
+            }
+            using var font = new Font("Segoe UI", px, FontStyle.Bold, GraphicsUnit.Pixel);
             g.DrawString(text, font, brush, new RectangleF(0, 0, cw, ch), fmt);
         });
     }
@@ -408,8 +413,6 @@ internal sealed class TaskbarWidget : Form
         if (disposing)
         {
             try { _timer.Stop(); } catch { }
-            _font?.Dispose();
-            _font = null;
         }
         base.Dispose(disposing);
     }
@@ -583,8 +586,10 @@ internal static class TaskbarNative
         {
             // Bitmap 直接包住 DIB 的内存，GDI+ 画上去就带 alpha，不用再过一道 GetHbitmap
             using (var bmp = new Bitmap(w, h, w * 4, PixelFormat.Format32bppArgb, bits))
-            using (var g = Graphics.FromImage(bmp))
             {
+                // 高 DPI 屏上这块 DIB 位图默认带屏幕 DPI；钉回 96 作双保险（issue #13）
+                bmp.SetResolution(96, 96);
+                using var g = Graphics.FromImage(bmp);
                 draw(g, w, h);
 
                 var dst = new POINT { X = dstX, Y = dstY };

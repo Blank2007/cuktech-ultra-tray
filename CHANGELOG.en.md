@@ -4,6 +4,26 @@ This project first ran on just one of my own machines and was later put on GitHu
 what follows is organized by "what was done" rather than by release; the version numbers just
 kept climbing so they line up with the file versions inside the installers.
 
+## 0.6.4 — 2026-12-24
+
+Fixes issue #13: **the taskbar watt readout dropped the trailing `W` on high-DPI displays once the value reached 10 W** — `8.1W` was fine, `14.1W` showed as `14.1`.
+
+- **Cause**: the taskbar number used a GDI+ point-unit font (`Segoe UI Bold 11pt × scale`) painted into a DIB memory bitmap sized in physical pixels.
+  The bitmap inherited the screen DPI and GDI+ multiplied the point size by DPI/96 again — at 175% scaling the text was enlarged twice: `14.1W` measured 153.8 px against a 147 px-wide 84-dip widget,
+  and when centered `NoWrap` text overflows GDI+ drops the **entire trailing glyph**, leaving `14.1`; four-glyph `8.1W` (127.2 px) still fit, hence "the W only shows below 10 W".
+- **Fix**:
+  - taskbar digits now use a **pixel-unit font** (`GraphicsUnit.Pixel`, px = pt × scale × 96 / 72), matching the other AOT self-drawn text (`GdiText`), so GDI+ no longer scales it twice;
+    the DIB bitmap gets `SetResolution(96, 96)` up front
+  - added a `FitFontPx` shrink-to-fit guard (2 px padding each side, 6 px minimum) so narrow widths and long four-device strings (`12.3/12.3/12.3/…W`) stay fully inside
+  - same fix applied to the legacy WinForms 0.3.3 `TaskbarWidget.cs`
+  - new `--taskbar-selftest` (7 checks) wired into `tools\check-ui.ps1`; `--render-taskbar` gained `--render-watts=` / `--render-width=` / `--render-dpi=`
+- **Verified**: AOT `--taskbar-selftest` / `--timer-selftest` / `--multi-selftest` / `--install-selftest` all `rc=0`;
+  `--selftest` AOT checks pass, BLE connect found no charger on this machine (not plugged in); `tools\check-ui.ps1 -StrictHash` passes
+  (27 hit rects / 121 placement rows / 23 shots; at 96 DPI only the version number in the About window changed, while the two chart shots vary with time and are exempt).
+- **Note**: the local main display runs at 100%, so 175% was verified by simulating 168 DPI via `--render-taskbar --render-watts=14.1 --render-scale=1.75 --render-dpi=168 --render-height=84`
+  (147×84 image shows the full `14.1W`) plus ink self-checks; would appreciate a confirmation from the issue #13 reporter on 0.6.4.
+  Details in [docs/issue-13-taskbar-w.md](docs/issue-13-taskbar-w.md). macOS 0.2.2 and Linux 0.1.0 are unchanged in code; the Release still carries their builds.
+
 ## 0.6.3 — 2026-12-08
 
 Three things landed together: **Windows and macOS were fixed against the two review reports on GitHub**, **the power panel can now

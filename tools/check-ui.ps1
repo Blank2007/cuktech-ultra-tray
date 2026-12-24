@@ -99,7 +99,8 @@ $runs = @(
     @{ name = "render-wizard";   args = @("--render-wizard", "--render-scale=1.25") },
     @{ name = "render-number";   args = @("--render-number", "--render-scale=1.25") },
     @{ name = "render-dock";     args = @("--render-dock", "--render-demo", "--render-scale=1.25") },
-    @{ name = "probe-taskbar";   args = @("--probe-taskbar") }
+    @{ name = "probe-taskbar";   args = @("--probe-taskbar") },
+    @{ name = "taskbar-selftest"; args = @("--taskbar-selftest") }
 )
 
 foreach ($r in $runs) {
